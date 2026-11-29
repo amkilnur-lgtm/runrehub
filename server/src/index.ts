@@ -23,6 +23,7 @@ import { config } from "./config.js";
 import { ensureSchema, pool } from "./lib/db.js";
 import { addStravaEvent } from "./lib/strava-events.js";
 import { getAvatarUploadsRoot } from "./lib/avatar-storage.js";
+import { requestRateLimitOptions } from "./lib/request-rate-limit.js";
 import { refreshIntervalsHrZones } from "./lib/hr-zones.js";
 import { forceDueIntervalsAthletes, syncDueIntervalsAthletes } from "./lib/intervals.js";
 import { getForceIntervalMinutes } from "./lib/app-settings.js";
@@ -66,10 +67,7 @@ await app.register(jwt, {
 });
 
 // --- Rate limiting ---
-await app.register(rateLimit, {
-  max: 100, 
-  timeWindow: "1 minute"
-});
+await app.register(rateLimit, requestRateLimitOptions);
 
 // --- Глобальный error handler ---
 app.setErrorHandler((error: any, request, reply) => {

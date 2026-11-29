@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
 import { mock } from "node:test";
+import cookie from "@fastify/cookie";
+import jwt from "@fastify/jwt";
+import rateLimit from "@fastify/rate-limit";
+import Fastify from "fastify";
+import { requestRateLimitOptions } from "./lib/request-rate-limit.js";
 
 process.env.NODE_ENV ??= "development";
 process.env.APP_URL ??= "http://localhost:3000";
@@ -18,6 +23,8 @@ const dbModule = await import("./lib/db.js");
 const authModule = await import("./lib/auth.js");
 const cardsModule = await import("./lib/report-cards.js");
 const telegramModule = await import("./lib/telegram.js");
+const telegramCommandsModule = await import("./lib/telegram-commands.js");
+const { config } = await import("./config.js");
 const telegramNotificationsModule = await import("./lib/telegram-notifications.js");
 const telegramAuthModule = await import("./lib/telegram-auth.js");
 const weeklyVolumeModule = await import("./lib/weekly-volume.js");
@@ -46,6 +53,63 @@ async function runTest(name: string, fn: () => void | Promise<void>) {
     throw error;
   }
 }
+
+await runTest("workout reads have their own per-user budget and keep IP limits for anonymous requests and login", async () => {
+  const app = Fastify();
+  await app.register(cookie);
+  await app.register(jwt, {
+    secret: "test-secret",
+    cookie: { cookieName: "runrehab_token", signed: false }
+  });
+  await app.register(rateLimit, requestRateLimitOptions);
+  app.get("/assets/*", async () => "asset");
+  app.get("/api/trainer/workouts/:id", async (request) => {
+    await request.jwtVerify();
+    return { ok: true };
+  });
+  app.get("/api/athlete/workouts/:id", async (request) => {
+    await request.jwtVerify();
+    return { ok: true };
+  });
+  app.post("/api/auth/login", { config: { rateLimit: { max: 5 } } }, async () => "login");
+
+  const asUser = (id: number) => ({
+    runrehab_token: app.jwt.sign({
+      id, username: `user-${id}`, fullName: "Test user", avatarUrl: null,
+      role: id === 1 ? "trainer" : "athlete", coachId: null
+    })
+  });
+  try {
+    for (let i = 0; i < 110; i++) {
+      assert.equal((await app.inject(`/assets/app-${i}.js`)).statusCode, 200);
+    }
+    for (let i = 0; i < 100; i++) {
+      assert.equal((await app.inject({
+        url: `/api/trainer/workouts/${i}`, cookies: asUser(1)
+      })).statusCode, 200);
+    }
+    assert.equal((await app.inject({
+      url: "/api/trainer/workouts/101", cookies: asUser(1)
+    })).statusCode, 429);
+    assert.equal((await app.inject({
+      url: "/api/athlete/workouts/101", cookies: asUser(2)
+    })).statusCode, 200);
+    for (let i = 0; i < 100; i++) {
+      assert.equal((await app.inject({
+        url: "/api/trainer/workouts/1", cookies: { runrehab_token: `invalid-${i}` }
+      })).statusCode, 401);
+    }
+    assert.equal((await app.inject("/api/trainer/workouts/1")).statusCode, 429);
+    for (let i = 0; i < 5; i++) {
+      assert.equal((await app.inject({
+        method: "POST", url: "/api/auth/login", cookies: asUser(i + 1)
+      })).statusCode, 200);
+    }
+    assert.equal((await app.inject({ method: "POST", url: "/api/auth/login" })).statusCode, 429);
+  } finally {
+    await app.close();
+  }
+});
 
 await runTest("hasPartialCursor detects incomplete cursor payloads", () => {
   assert.equal(paginationModule.hasPartialCursor({ beforeDate: "2026-03-20T10:00:00.000Z" }), true);
@@ -655,6 +719,98 @@ await runTest("requireAuth rejects a valid token of a deleted user with 401", as
     });
   } finally {
     queryMock.mock.restore();
+  }
+});
+
+await runTest("Telegram Start opens the athlete inbox without granting bot management", async () => {
+  const previousToken = config.TELEGRAM_BOT_TOKEN;
+  const previousAdminChat = config.TELEGRAM_ADMIN_CHAT_ID;
+  config.TELEGRAM_BOT_TOKEN = "test-token";
+  config.TELEGRAM_ADMIN_CHAT_ID = undefined;
+  const queryMock = mock.method(dbModule.pool, "query", async (sql: string, values: string[]) => {
+    if (sql.includes("telegram_user_id")) return { rowCount: values[0] === "101" ? 1 : 0 };
+    if (sql.includes("app_settings")) return { rows: [] };
+    return { rows: values[0] === "303" ? [{ "?column?": 1 }] : [] };
+  });
+  const sent: Array<{
+    chat_id: string;
+    text: string;
+    reply_markup?: { inline_keyboard: Array<Array<{ web_app?: { url: string }; callback_data?: string }>> };
+  }> = [];
+  const fetchMock = mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
+    assert.match(url, /\/sendMessage$/);
+    sent.push(JSON.parse(String(options.body)));
+    return new Response(null, { status: 200 });
+  });
+  const command = (id: number, text: string) =>
+    telegramCommandsModule.handleTelegramUpdate({ message: { chat: { id, type: "private" }, text } });
+
+  try {
+    await command(101, "/start");
+    await command(202, "/start notifications");
+    await command(101, "/force");
+    await command(303, "/start");
+    assert.deepEqual(sent.map(message => message.chat_id), ["101", "202", "101", "303"]);
+    assert.match(sent[0].text, /личные комментарии тренера/);
+    assert.match(sent[0].reply_markup!.inline_keyboard[0][0].web_app!.url, /\/athlete$/);
+    assert.match(sent[1].text, /Войди в свой аккаунт/);
+    assert.match(sent[2].text, /Нет доступа/);
+    assert.equal(sent[2].reply_markup, undefined);
+    assert.equal(sent[3].reply_markup!.inline_keyboard[0][0].callback_data, "force_all");
+  } finally {
+    fetchMock.mock.restore();
+    queryMock.mock.restore();
+    config.TELEGRAM_BOT_TOKEN = previousToken;
+    config.TELEGRAM_ADMIN_CHAT_ID = previousAdminChat;
+  }
+});
+
+await runTest("a trainer's private workout comment reaches the athlete's linked Telegram chat", async () => {
+  const app = Fastify();
+  await app.register(jwt, { secret: "test-secret" });
+  const { trainerRoutes } = await import("./routes/trainer.js");
+  await app.register(trainerRoutes);
+  const token = app.jwt.sign({
+    id: 5, username: "coach", fullName: "Тренер", avatarUrl: null, role: "trainer", coachId: null
+  });
+  const previousToken = config.TELEGRAM_BOT_TOKEN;
+  config.TELEGRAM_BOT_TOKEN = "test-token";
+  const queryMock = mock.method(dbModule.pool, "query", async (sql: string) => {
+    if (sql.includes("password_hash") || sql.includes("from users where id")) {
+      return { rows: [{ id: 5, username: "coach", full_name: "Тренер", role: "trainer" }] };
+    }
+    if (sql.includes("select 1 from workouts")) return { rows: [{}] };
+    if (sql.includes("insert into workout_comments")) return { rows: [{ id: 42 }] };
+    if (sql.includes("as chat_id")) {
+      assert.match(sql, /a\.telegram_user_id::text as chat_id/);
+      return { rows: [{ chat_id: "101", name: "Утренний бег", coach_name: "Тренер" }] };
+    }
+    return { rows: [] };
+  });
+  const sent: Array<{ chat_id: string; text: string; reply_markup: { inline_keyboard: Array<Array<{ web_app: { url: string } }>> } }> = [];
+  const fetchMock = mock.method(globalThis, "fetch", async (_url: string, options: RequestInit) => {
+    sent.push(JSON.parse(String(options.body)));
+    return new Response(null, { status: 200 });
+  });
+
+  try {
+    const postComment = (channel: string) => app.inject({
+      method: "POST", url: "/api/trainer/workouts/12/comments",
+      headers: { authorization: `Bearer ${token}` },
+      payload: { channel, body: "Хороший темп & ровные круги" }
+    });
+    assert.equal((await postComment("club")).statusCode, 200);
+    assert.equal(sent.length, 0);
+    assert.equal((await postComment("coach")).statusCode, 200);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].chat_id, "101");
+    assert.match(sent[0].text, /Хороший темп &amp; ровные круги/);
+    assert.match(sent[0].reply_markup.inline_keyboard[0][0].web_app.url, /\/athlete\/workouts\/12$/);
+  } finally {
+    await app.close();
+    fetchMock.mock.restore();
+    queryMock.mock.restore();
+    config.TELEGRAM_BOT_TOKEN = previousToken;
   }
 });
 

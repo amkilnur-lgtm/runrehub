@@ -6,12 +6,13 @@ import { pool } from "./db.js";
 import { forceAndSyncAllAthletes } from "./intervals.js";
 import {
   answerTelegramCallback,
+  sendTelegramAppLink,
   sendTelegramMessage,
   sendTelegramMessageWithButtons
 } from "./telegram.js";
 
 type TelegramUpdate = {
-  message?: { chat?: { id: number }; text?: string };
+  message?: { chat?: { id: number; type?: string }; text?: string };
   callback_query?: {
     id: string;
     data?: string;
@@ -84,13 +85,39 @@ export async function handleTelegramUpdate(update: TelegramUpdate, logger?: Fast
   if (!chatId) {
     return;
   }
-  if (text === "/start" || text === "/force" || text === "/sync" || text === "/id") {
+  const isStart = /^\/start(?:\s+\S+)?$/.test(text);
+  const isPrivateStart = isStart && message?.chat?.type === "private";
+  if (isPrivateStart) {
+    const { rowCount } = await pool.query(
+      `select 1 from users where telegram_user_id = $1 and role = 'athlete'`,
+      [chatId]
+    );
+    if (rowCount) {
+      await sendTelegramAppLink(
+        chatId,
+        "Сюда будут приходить личные комментарии тренера к твоим тренировкам.",
+        "/athlete",
+        "Открыть RunRehab"
+      );
+      return;
+    }
+  }
+  if (isStart || text === "/force" || text === "/sync" || text === "/id") {
     if (text === "/id") {
       // помогает узнать свой chat_id при настройке
       await sendTelegramMessage(chatId, `chat_id: <code>${chatId}</code>`).catch(() => undefined);
       return;
     }
     if (!(await isAuthorizedChat(chatId))) {
+      if (isPrivateStart) {
+        await sendTelegramAppLink(
+          chatId,
+          "Войди в свой аккаунт RunRehab через Telegram, чтобы получать здесь комментарии тренера к тренировкам.",
+          "/",
+          "Открыть RunRehab"
+        );
+        return;
+      }
       await sendTelegramMessage(
         chatId,
         `Нет доступа. Твой chat_id: <code>${chatId}</code> — попроси админа привязать его к тренеру.`

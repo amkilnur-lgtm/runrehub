@@ -124,10 +124,9 @@ type TrainerDashboardStatsRow = {
 
 async function notifyAthleteAboutCoachMessage(workoutId: number, text: string) {
   if (!isTelegramConfigured()) return;
-  // Личный чат спортсмена с ботом = его Telegram id (запоминается при входе в мини-апп).
-  // telegram_chat_id / флаг уведомлений — настройки тренера из админки, спортсменам их не ставят
+  // Личный чат спортсмена с ботом совпадает с Telegram ID, привязанным при входе в Mini App.
   const { rows } = await pool.query(
-    `select w.name, coalesce(a.telegram_chat_id, a.telegram_user_id::text) as chat_id, c.full_name as coach_name
+    `select w.name, a.telegram_user_id::text as chat_id, c.full_name as coach_name
      from workouts w join users a on a.id = w.user_id join users c on c.id = a.coach_id where w.id = $1`,
     [workoutId]
   );
