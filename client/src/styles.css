@@ -4078,6 +4078,13 @@ button.ds-li:disabled { cursor: default; }
 .home-dl span { flex: 1; text-align: center; font-size: 11.5px; color: var(--ink-muted); font-weight: 700; }
 .home-dl span.is-today { color: var(--ink); font-weight: 800; }
 .home-fresh { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); font-size: 14px; color: var(--ink-2); font-weight: 600; }
+.home-month { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.home-month h2 { margin: 0 0 5px; font-size: 15px; font-weight: 800; }
+.home-month .home-month-distance { font-size: 30px; }
+.home-month-distance small { font-size: 15px; }
+.home-month-meta { margin-top: 5px; font-size: 13px; color: var(--ink-muted); }
+.home-month .home-month-share { height: 44px; padding: 0 12px; font-size: 13px; gap: 6px; }
+.home-month-share svg { width: 16px; height: 16px; }
 .home-reg { display: flex; align-items: center; gap: 14px; }
 .home-reg-dots { display: flex; gap: 5px; }
 .home-reg-dots i { width: 12px; height: 12px; border-radius: 50%; background: var(--accent); display: block; }

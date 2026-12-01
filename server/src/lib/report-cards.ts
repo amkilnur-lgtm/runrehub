@@ -735,6 +735,32 @@ const STORY_W = 1080;
 const STORY_H = 1920;
 const STORY_PAD = 80;
 const STORY_MAP_H = 1180;
+const STORY_LOGO_WIDTH = 402;
+const STORY_LOGO_HEIGHT = 157;
+
+let storyLogo: string | undefined;
+
+function getStoryLogo() {
+  if (storyLogo) return storyLogo;
+
+  const source = fs.readFileSync(new URL("../../assets/story-club-logo.png", import.meta.url)).toString("base64");
+  // Белый силуэт повторяет альфа-канал логотипа. Поверх остаётся оригинальный красный RUNNING.
+  const svg = `
+    <svg xmlns="http://www.w3.org/2000/svg" width="1996" height="777" viewBox="0 0 1996 777">
+      <defs>
+        <filter id="white" x="0" y="0" width="100%" height="100%">
+          <feFlood flood-color="#fff"/>
+          <feComposite in2="SourceAlpha" operator="in"/>
+        </filter>
+        <clipPath id="running"><rect x="998" y="0" width="998" height="420"/></clipPath>
+      </defs>
+      <image href="data:image/png;base64,${source}" width="1996" height="777" filter="url(#white)"/>
+      <image href="data:image/png;base64,${source}" width="1996" height="777" clip-path="url(#running)"/>
+    </svg>`;
+  const logo = new Resvg(svg, { fitTo: { mode: "width", value: STORY_LOGO_WIDTH } }).render().asPng();
+  storyLogo = `data:image/png;base64,${logo.toString("base64")}`;
+  return storyLogo;
+}
 
 export type StoryCardInput = {
   title: string;
@@ -877,24 +903,110 @@ function storyStat(value: string, unit: string | null, label: string) {
 
 export async function renderStoryCard(input: StoryCardInput) {
   const route = input.route && input.route.length >= 2 ? input.route : null;
-  const distance = storyDistance(input.distanceMeters);
+  return renderStoryLayout(
+    input,
+    storyDistance(input.distanceMeters),
+    route ? await storyMap(route) : storyZonesArt(input.zonePercentages),
+    [
+      storyStat(formatPaceValue(input.averageSpeed), "/км", "темп"),
+      storyStat(formatClock(input.movingTimeSeconds), null, "время"),
+      input.averageHeartrate
+        ? storyStat(formatHeartRate(input.averageHeartrate), "уд/мин", "пульс")
+        : storyStat(String(Math.round(input.elevationGain)), "м", "набор")
+    ]
+  );
+}
+
+type MonthStoryInput = {
+  title: string;
+  athleteName: string;
+  dateLabel: string;
+  firstDate: string;
+  lastDate: string;
+  movingTimeSeconds: number;
+  workoutCount: number;
+  cumulativeMeters: number[];
+};
+
+function monthStoryArt(input: MonthStoryInput) {
+  const width = STORY_W - 2 * STORY_PAD;
+  const plotHeight = 460;
+  const inset = 24;
+  const floor = plotHeight - inset;
+  const last = input.cumulativeMeters.length - 1;
+  const scale = Math.max(input.cumulativeMeters[last] ?? 0, 1);
+  const points = input.cumulativeMeters.map((meters, day) => ({
+    x: inset + day / Math.max(last, 1) * (width - 2 * inset),
+    y: floor - meters / scale * (plotHeight - 2 * inset)
+  }));
+  const path = points.map(({ x, y }, index) => `${index === 0 ? "M" : "L"}${x.toFixed(2)} ${y.toFixed(2)}`).join(" ");
+  const end = points.at(-1);
+  return h("div", {
+    style: {
+      position: "absolute", left: 0, top: 0, width: STORY_W, height: STORY_MAP_H,
+      backgroundImage: "linear-gradient(180deg, #050609 0%, #171d2a 34%, #1d2639 53%, #101219 76%, #000000 100%)"
+    }
+  },
+  h("div", { style: { position: "absolute", left: STORY_PAD, top: 426, width, flexDirection: "column" } },
+    h("svg", { width, height: plotHeight, viewBox: `0 0 ${width} ${plotHeight}` },
+      h("defs", null, h("linearGradient", { id: "month-fill", x1: "0%", y1: "0%", x2: "0%", y2: "100%" },
+        h("stop", { offset: "0%", stopColor: "#f35c4e", stopOpacity: 0.28 }),
+        h("stop", { offset: "100%", stopColor: "#f35c4e", stopOpacity: 0 })
+      )),
+      ...[0, 1, 2, 3].map(index => {
+        const y = inset + index * (plotHeight - 2 * inset) / 3;
+        return h("line", { x1: inset, x2: width - inset, y1: y, y2: y, stroke: "#fff", strokeOpacity: 0.095 });
+      }),
+      end ? h("path", { d: `${path} V${floor} H${inset} Z`, fill: "url(#month-fill)" }) : null,
+      ...[[36, 0.12], [18, 0.28], [7, 1]].map(([strokeWidth, strokeOpacity]) =>
+        h("path", { d: path, fill: "none", stroke: "#ff6b57", strokeWidth, strokeOpacity, strokeLinecap: "round", strokeLinejoin: "round" })
+      ),
+      end ? h("circle", { cx: end.x, cy: end.y, r: 12, fill: "#ff6b57", stroke: "#fff", strokeWidth: 4 }) : null
+    ),
+    h("div", { style: { width, padding: "8px 24px 0", alignItems: "center",
+      fontFamily: TEXT_FONT, fontWeight: 700, fontSize: 26, color: "#bfc3cf" } },
+      h("div", { style: { width: 185, flexShrink: 0 } }, h("span", null, input.firstDate)),
+      h("div", { style: { flex: 1, justifyContent: "center" } }, h("span", null, "Дистанция с начала месяца")),
+      h("div", { style: { width: 185, flexShrink: 0, justifyContent: "flex-end" } }, h("span", null, input.lastDate))
+    )
+  ));
+}
+
+export async function renderMonthStoryCard(input: MonthStoryInput) {
+  const distanceMeters = input.cumulativeMeters.at(-1) ?? 0;
+  const distance = new Intl.NumberFormat("ru-RU", { useGrouping: false, minimumFractionDigits: 1, maximumFractionDigits: 1 })
+    .format(distanceMeters / 1000);
+  const speed = input.movingTimeSeconds > 0 ? distanceMeters / input.movingTimeSeconds : null;
+  const hours = Math.floor(input.movingTimeSeconds / 3600);
+  const minutes = Math.floor(input.movingTimeSeconds / 60) % 60;
+  const duration = hours > 0 ? `${hours}:${String(minutes).padStart(2, "0")}` : formatClock(input.movingTimeSeconds);
+  const plural = new Intl.PluralRules("ru-RU").select(input.workoutCount);
+  const countLabel = plural === "one" ? "пробежка" : plural === "few" ? "пробежки" : "пробежек";
+  return renderStoryLayout(input, distance, monthStoryArt(input), [
+    storyStat(formatPaceValue(speed), "/км", "темп"),
+    storyStat(duration, null, "время"),
+    storyStat(String(input.workoutCount), null, countLabel)
+  ]);
+}
+
+async function renderStoryLayout(
+  input: Pick<StoryCardInput, "title" | "athleteName" | "dateLabel">,
+  distance: string,
+  art: Node,
+  stats: Child[]
+) {
   const distanceSize = distance.length >= 5 ? 200 : distance.length === 4 ? 236 : 270;
   const titleSize = input.title.length > 30 ? 32 : 38;
 
   const tree = h(
     "div",
     { style: { position: "relative", width: STORY_W, height: STORY_H, backgroundColor: COLOR.bg, flexDirection: "column" } },
-    route ? await storyMap(route) : storyZonesArt(input.zonePercentages),
+    art,
     // шапка ниже зоны интерфейса сторис: бренд крупно, справа дата
     h(
       "div",
       { style: { position: "absolute", left: STORY_PAD, right: STORY_PAD, top: 225, justifyContent: "space-between", alignItems: "center" } },
-      h(
-        "div",
-        { style: { alignItems: "center", gap: 16 } },
-        h("div", { style: { width: 24, height: 24, borderRadius: 12, backgroundColor: COLOR.accent } }),
-        h("span", { style: { fontFamily: DISPLAY_FONT, fontWeight: 800, fontSize: 44, color: COLOR.text, letterSpacing: 2 } }, "RUNNING REHAB")
-      ),
+      h("img", { src: getStoryLogo(), width: STORY_LOGO_WIDTH, height: STORY_LOGO_HEIGHT }),
       h("span", { style: { fontFamily: TEXT_FONT, fontWeight: 700, fontSize: 32, color: "rgba(255,255,255,0.85)" } }, input.dateLabel)
     ),
     // нижний блок с цифрами
@@ -914,15 +1026,7 @@ export async function renderStoryCard(input: StoryCardInput) {
         h("span", { style: { fontFamily: DISPLAY_FONT, fontWeight: 800, fontSize: 72, color: COLOR.accent } }, "км")
       ),
       h("div", { style: { width: 120, height: 10, borderRadius: 5, backgroundColor: COLOR.accent, marginTop: 30, marginBottom: 40 } }),
-      h(
-        "div",
-        { style: { gap: 24 } },
-        storyStat(formatPaceValue(input.averageSpeed), "/км", "темп"),
-        storyStat(formatClock(input.movingTimeSeconds), null, "время"),
-        input.averageHeartrate
-          ? storyStat(formatHeartRate(input.averageHeartrate), "уд/мин", "пульс")
-          : storyStat(String(Math.round(input.elevationGain)), "м", "набор")
-      )
+      h("div", { style: { gap: 24 } }, ...stats)
     )
   );
 

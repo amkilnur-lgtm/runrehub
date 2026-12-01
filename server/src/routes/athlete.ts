@@ -5,7 +5,8 @@ import { z } from "zod";
 import { getAthleteTrends } from "../lib/athlete-trends.js";
 import { requireAuth, requireRole } from "../lib/auth.js";
 import { buildStoryCardPng } from "../lib/telegram-notifications.js";
-import { signStoryLink } from "../lib/story-links.js";
+import { signMonthStoryLink, signStoryLink } from "../lib/story-links.js";
+import { buildMonthStoryPng, getAthleteMonth, isCompletedMonth, lastCompletedMonth } from "../lib/athlete-month.js";
 import { getFitnessSummaries } from "../lib/fitness.js";
 import { getWorkoutFeeling, saveWorkoutFeeling, workoutFeelingSchema } from "../lib/workout-feeling.js";
 import { pool } from "../lib/db.js";
@@ -256,6 +257,28 @@ export async function athleteRoutes(app: FastifyInstance) {
     return { url: await signStoryLink(reply, workoutId) };
   });
 
+  app.get(
+    "/api/athlete/months/:month/story.png",
+    { preHandler: requireAuth, config: { rateLimit: { max: 12, timeWindow: "1 minute" } } },
+    async (request, reply) => {
+      requireRole(request, ["athlete"]);
+      const { month } = request.params as { month: string };
+      if (!isCompletedMonth(month)) return reply.code(404).send({ message: "Месяц не найден" });
+      const png = await buildMonthStoryPng(request.user.id, month);
+      if (!png) return reply.code(404).send({ message: "За этот месяц нет пробежек" });
+      return reply.header("Content-Type", "image/png").header("Cache-Control", "private, no-store").send(png);
+    }
+  );
+
+  app.get("/api/athlete/months/:month/story-link", { preHandler: requireAuth }, async (request, reply) => {
+    requireRole(request, ["athlete"]);
+    const { month } = request.params as { month: string };
+    if (!isCompletedMonth(month)) return reply.code(404).send({ message: "Месяц не найден" });
+    const summary = await getAthleteMonth(request.user.id, month);
+    if (!summary) return reply.code(404).send({ message: "За этот месяц нет пробежек" });
+    return { url: await signMonthStoryLink(reply, request.user.id, month) };
+  });
+
   app.get("/api/athlete/dashboard", { preHandler: requireAuth }, async (request, reply) => {
     requireRole(request, ["athlete"]);
     const query = workoutCursorQuerySchema.parse(request.query);
@@ -266,7 +289,7 @@ export async function athleteRoutes(app: FastifyInstance) {
     const beforeId = query.beforeId ?? null;
     const hasCursor = beforeDate !== null && beforeId !== null;
 
-    const [profileResult, workoutsResult, statsResult] = await Promise.all([
+    const [profileResult, workoutsResult, statsResult, monthSummary] = await Promise.all([
       pool.query(
         `
           select
@@ -355,7 +378,8 @@ export async function athleteRoutes(app: FastifyInstance) {
           where w.user_id = $1
         `,
         [request.user.id]
-      )
+      ),
+      hasCursor ? null : getAthleteMonth(request.user.id, lastCompletedMonth())
     ]);
 
     const workouts = workoutsResult.rows;
@@ -365,6 +389,12 @@ export async function athleteRoutes(app: FastifyInstance) {
     return {
       athlete: profileResult.rows[0],
       highlights,
+      monthSummary: monthSummary && {
+        month: monthSummary.month,
+        distanceMeters: monthSummary.distanceMeters,
+        movingTimeSeconds: monthSummary.movingTimeSeconds,
+        workoutCount: monthSummary.workoutCount
+      },
       stats: {
         week: {
           distance_meters: Number(stats?.week_distance_meters ?? 0),

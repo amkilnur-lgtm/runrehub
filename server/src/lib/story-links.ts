@@ -3,18 +3,27 @@ import { FastifyInstance, FastifyReply } from "fastify";
 import { config } from "../config.js";
 import { pool } from "./db.js";
 import { buildStoryCardPng } from "./telegram-notifications.js";
+import { buildMonthStoryPng, isCompletedMonth } from "./athlete-month.js";
 
 const STORY_LINK_TTL = "15m";
 
-type StoryToken = { kind: "story"; workoutId: number };
+type StoryToken = { kind: "story"; workoutId: number } |
+  { kind: "month-story"; userId: number; month: string };
 
 // Подписываем тем же секретом, что и сессии, но с отдельным kind: сессионный
 // токен сюда не подойдёт, а ссылка на картинку не даёт входа на сайт
-export async function signStoryLink(reply: FastifyReply, workoutId: number) {
-  const payload: StoryToken = { kind: "story", workoutId };
+async function signPngLink(reply: FastifyReply, payload: StoryToken) {
   const token = await reply.jwtSign(payload as never, { expiresIn: STORY_LINK_TTL });
   // токен в query: параметр пути в Fastify ограничен 100 символами, JWT длиннее
   return `${config.APP_URL.replace(/\/$/, "")}/api/story.png?t=${encodeURIComponent(token)}`;
+}
+
+export function signStoryLink(reply: FastifyReply, workoutId: number) {
+  return signPngLink(reply, { kind: "story", workoutId });
+}
+
+export function signMonthStoryLink(reply: FastifyReply, userId: number, month: string) {
+  return signPngLink(reply, { kind: "month-story", userId, month });
 }
 
 export async function storyLinkRoutes(app: FastifyInstance) {
@@ -29,7 +38,12 @@ export async function storyLinkRoutes(app: FastifyInstance) {
       } catch {
         return reply.code(404).send({ message: "Ссылка устарела" });
       }
-      if (payload.kind !== "story" || !Number.isSafeInteger(payload.workoutId)) {
+      if (payload?.kind === "month-story" && Number.isSafeInteger(payload.userId) && isCompletedMonth(payload.month)) {
+        const png = await buildMonthStoryPng(payload.userId, payload.month);
+        if (!png) return reply.code(404).send({ message: "За этот месяц нет пробежек" });
+        return reply.header("Content-Type", "image/png").header("Cache-Control", "private, no-store").send(png);
+      }
+      if (payload?.kind !== "story" || !Number.isSafeInteger(payload.workoutId)) {
         return reply.code(404).send({ message: "Ссылка устарела" });
       }
       const { rows } = await pool.query(

@@ -3,11 +3,9 @@ import { Link } from "react-router-dom";
 import { useAuth } from "../components/AuthProvider";
 import { UserAvatar } from "../components/UserAvatar";
 import { ClubEvents } from "../components/ClubEvents";
+import { ShareStoryButton } from "../components/ShareStoryButton";
 import { useApi } from "../hooks/useApi";
 import { formatAgo, formatDuration, formatKm, formatPace, pluralRu } from "../lib";
-
-// Главная спортсмена — 4 блока (client/DESIGN.md): последняя пробежка с комментарием
-// тренера · неделя · регулярность · ближайший старт. Заметной кнопки нет.
 
 type FreshnessZone = "fresh" | "neutral" | "productive" | "overload";
 
@@ -38,7 +36,15 @@ type Highlights = {
 type AthleteDashboardData = {
   athlete: { id: number; full_name: string; connected_at: string | null };
   highlights: Highlights | null;
+  monthSummary: MonthSummary | null;
   stats: Record<"week", { distance_meters: number; workout_count: number }>;
+};
+
+type MonthSummary = {
+  month: string;
+  distanceMeters: number;
+  movingTimeSeconds: number;
+  workoutCount: number;
 };
 
 const DAY_LABELS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
@@ -176,6 +182,34 @@ function WeekBlock({ highlights, weekMeters }: { highlights: Highlights; weekMet
   );
 }
 
+function MonthSummaryBlock({ summary }: { summary: MonthSummary }) {
+  const monthIndex = Number(summary.month.slice(5, 7)) - 1;
+  const title = `Итоги ${MONTHS_GEN[monthIndex]}`;
+  const hours = Math.floor(summary.movingTimeSeconds / 3600);
+  const minutes = Math.floor(summary.movingTimeSeconds / 60) % 60;
+  const duration = hours > 0
+    ? `${hours} ч ${minutes} мин`
+    : minutes > 0 ? `${minutes} мин` : `${Math.round(summary.movingTimeSeconds)} с`;
+
+  return (
+    <section className="ds-block ds-pad home-month" aria-labelledby="home-month-title">
+      <div>
+        <h2 id="home-month-title">{title}</h2>
+        <div className="ds-big home-month-distance">{formatKm(summary.distanceMeters, 1)}<small>км</small></div>
+        <div className="home-month-meta">
+          {summary.workoutCount} {pluralRu(summary.workoutCount, "пробежка", "пробежки", "пробежек")} · {duration}
+        </div>
+      </div>
+      <ShareStoryButton
+        storyPath={`/api/athlete/months/${summary.month}`}
+        fileName={`runrehab-${summary.month}.png`}
+        title={title}
+        className="ds-btn ds-btn-2 home-month-share"
+      />
+    </section>
+  );
+}
+
 function RegularityBlock({ highlights }: { highlights: Highlights }) {
   const weeks = highlights.weeklyDistances.slice(-REGULARITY_WEEKS);
   const withRuns = weeks.filter((meters) => meters > 0).length;
@@ -270,6 +304,8 @@ export function AthleteDashboardPage() {
       {latestIsFresh ? latestBlock : null}
 
       {highlights ? <WeekBlock highlights={highlights} weekMeters={data.stats.week.distance_meters} /> : null}
+
+      {data.monthSummary ? <MonthSummaryBlock summary={data.monthSummary} /> : null}
 
       {highlights ? <RegularityBlock highlights={highlights} /> : null}
 

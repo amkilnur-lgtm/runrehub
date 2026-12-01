@@ -5,8 +5,8 @@ import { getTelegramWebApp, isTelegramMiniApp } from "../telegram";
 import { useToast } from "./ToastProvider";
 
 type ShareStoryButtonProps = {
-  workoutId: number;
-  role: "athlete" | "trainer";
+  storyPath: string;
+  fileName: string;
   title: string;
   className?: string;
   // иконка в шапке экрана тренировки (не основная кнопка)
@@ -21,7 +21,7 @@ const ShareIcon = (
 
 // Картинка 1080×1920 для сторис. В Telegram — родное «в историю»; на телефоне —
 // системное «Поделиться» с файлом; иначе — скачивание PNG
-export function ShareStoryButton({ workoutId, role, title, className, iconOnly }: ShareStoryButtonProps) {
+export function ShareStoryButton({ storyPath, fileName, title, className, iconOnly }: ShareStoryButtonProps) {
   const showToast = useToast();
   const [busy, setBusy] = useState(false);
 
@@ -30,15 +30,15 @@ export function ShareStoryButton({ workoutId, role, title, className, iconOnly }
     try {
       const telegram = getTelegramWebApp();
       if (isTelegramMiniApp && telegram?.shareToStory && telegram.isVersionAtLeast?.("7.8")) {
-        const { url } = await api<{ url: string }>(`/api/${role}/workouts/${workoutId}/story-link`);
+        const { url } = await api<{ url: string }>(`${storyPath}/story-link`);
         telegram.shareToStory(url);
         return;
       }
 
-      const response = await fetch(`/api/${role}/workouts/${workoutId}/story.png`, { credentials: "include" });
+      const response = await fetch(`${storyPath}/story.png`, { credentials: "include" });
       if (!response.ok) throw new Error("Не удалось подготовить картинку");
       const blob = await response.blob();
-      const file = new File([blob], `runrehab-${workoutId}.png`, { type: "image/png" });
+      const file = new File([blob], fileName, { type: "image/png" });
 
       if (navigator.canShare?.({ files: [file] })) {
         try {

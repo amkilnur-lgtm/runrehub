@@ -855,7 +855,7 @@ export function WorkoutPage({ mode }: { mode: "trainer" | "athlete" }) {
         </div>
         {canEdit ? (
           <div className="workout-th-actions">
-            <ShareStoryButton workoutId={data.workout.id} role={mode} title={data.workout.name} className="ds-icon-btn" iconOnly />
+            <ShareStoryButton storyPath={`${prefix}${data.workout.id}`} fileName={`runrehab-${data.workout.id}.png`} title={data.workout.name} className="ds-icon-btn" iconOnly />
             <div className="workout-menu" ref={menuRef}>
               <button
                 type="button"

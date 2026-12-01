@@ -22,6 +22,7 @@ const intervalsDetectorModule = await import("./lib/workout-intervals.js");
 const dbModule = await import("./lib/db.js");
 const authModule = await import("./lib/auth.js");
 const cardsModule = await import("./lib/report-cards.js");
+const athleteMonthModule = await import("./lib/athlete-month.js");
 const telegramModule = await import("./lib/telegram.js");
 const telegramCommandsModule = await import("./lib/telegram-commands.js");
 const { config } = await import("./config.js");
@@ -955,6 +956,25 @@ await runTest("story card renders a 1080x1920 PNG with and without a route", asy
     assert.equal(png.readUInt32BE(16), 1080);
     assert.equal(png.readUInt32BE(20), 1920);
   }
+});
+
+await runTest("athlete month closes at Yekaterinburg midnight and carries distance through rest days", () => {
+  const { lastCompletedMonth, summarizeAthleteMonth } = athleteMonthModule;
+  assert.equal(lastCompletedMonth(new Date("2026-11-30T18:59:59Z")), "2026-10");
+  assert.equal(lastCompletedMonth(new Date("2026-11-30T19:00:00Z")), "2026-11");
+  assert.equal(lastCompletedMonth(new Date("2026-12-31T19:00:00Z")), "2026-12");
+  assert.equal(summarizeAthleteMonth("2024-02", []), null);
+  const summary = summarizeAthleteMonth("2024-02", [
+    { day: 29, meters: 12000, seconds: 4000, workouts: 1 },
+    { day: 2, meters: 5000, seconds: 1800, workouts: 2 }
+  ]);
+  assert.ok(summary);
+  assert.equal(summary.cumulativeMeters.length, 29);
+  assert.deepEqual(summary.cumulativeMeters.slice(0, 3), [0, 5000, 5000]);
+  assert.equal(summary.cumulativeMeters.at(-1), summary.distanceMeters);
+  assert.equal(summary.distanceMeters, 17000);
+  assert.equal(summary.movingTimeSeconds, 5800);
+  assert.equal(summary.workoutCount, 3);
 });
 
 await runTest("personal bests use official times and standard distances with tolerance", () => {
