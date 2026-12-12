@@ -1855,6 +1855,62 @@ export async function getActiveWorkoutCorrection(workoutId: number) {
   return result.rows[0] ?? null;
 }
 
+// В одной записи бывают и автокилометры, и перекрывающие их интервалы.
+// Сохраняем короткие круги целиком. В оставшихся промежутках используем
+// только реальные границы и показания часов, исходные строки не меняем.
+function resolveOverlappingLaps(laps: CorrectedLapPayload[], streams: ActivityStreams | null) {
+  if (!streams || laps.length < 2) return laps;
+  const { distance, time, heartrate, altitude } = streams;
+  const spans: Array<{ start: number; end: number; lap: CorrectedLapPayload }> = [];
+  for (const lap of laps) {
+    const { start_index: start, end_index: end } = lap;
+    if (start == null || end == null || start < 0 || end <= start ||
+        !Number.isInteger(start) || !Number.isInteger(end) ||
+        end >= distance.length || end >= time.length) return laps;
+    spans.push({ start, end, lap });
+  }
+  spans.sort((a, b) => a.start - b.start);
+  if (!spans.some((span, i) => i > 0 && span.start < spans[i - 1].end)) return laps;
+
+  const boundaries = new Set(spans.flatMap(({ start, end }) => [start, end]));
+  const kept: typeof spans = [];
+  for (const span of spans.sort((a, b) => (a.end - a.start) - (b.end - b.start))) {
+    if (kept.some(other => other.start < span.end && span.start < other.end)) continue;
+    kept.push(span);
+    // Конец автокилометра посреди ускорения или отдыха не делит его надвое.
+    for (const index of boundaries) {
+      if (span.start < index && index < span.end) boundaries.delete(index);
+    }
+  }
+
+  const cuts = [...boundaries].sort((a, b) => a - b);
+  const result: CorrectedLapPayload[] = [];
+  let nextId = Math.min(0, ...laps.map(lap => lap.id)) - 1;
+  for (let i = 1; i < cuts.length; i++) {
+    const start = cuts[i - 1];
+    const end = cuts[i];
+    const existing = kept.find(span => span.start === start);
+    if (existing) {
+      result.push(existing.lap);
+      continue;
+    }
+    // Не заполняем разрывы, которых не было ни в одном исходном круге.
+    if (!spans.some(span => span.start <= start && end <= span.end)) continue;
+    const meters = distance[end] - distance[start];
+    const seconds = time[end] - time[start];
+    if (!Number.isFinite(meters) || !Number.isFinite(seconds) || meters < 0 || seconds <= 0) return laps;
+    const hr = heartrate.slice(start, end + 1).filter(value => Number.isFinite(value) && value > 0);
+    const elevation = altitude[end] - altitude[start];
+    result.push({
+      id: nextId--, name: null, start_index: start, end_index: end,
+      distance_meters: meters, elapsed_time_seconds: seconds, average_speed: meters / seconds,
+      average_heartrate: hr.length ? hr.reduce((sum, value) => sum + value, 0) / hr.length : null,
+      elevation_gain: Number.isFinite(elevation) ? elevation : null
+    });
+  }
+  return result;
+}
+
 export function applyWorkoutCorrectionToView(
   workout: Record<string, unknown>,
   laps: WorkoutLapRow[],
@@ -1862,19 +1918,23 @@ export function applyWorkoutCorrectionToView(
   correction: StoredCorrectionRow | null
 ) {
   if (!correction) {
+    const viewLaps = resolveOverlappingLaps(laps, streams);
     return {
       workout: {
         ...workout,
         gps_fix: null
       },
-      laps,
+      laps: viewLaps,
       streams,
-      structure: detectWorkoutIntervals(laps, workout as { average_speed?: number | null }, { noGps: !streams?.latlng?.length })
+      structure: detectWorkoutIntervals(viewLaps, workout as { average_speed?: number | null }, { noGps: !streams?.latlng?.length })
     };
   }
 
   const correctedStreams = correction.corrected_streams ?? streams;
-  const correctedLaps = Array.isArray(correction.corrected_laps) ? correction.corrected_laps : laps;
+  const correctedLaps = resolveOverlappingLaps(
+    Array.isArray(correction.corrected_laps) ? correction.corrected_laps : laps,
+    correctedStreams
+  );
 
   return {
     workout: {

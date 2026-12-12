@@ -287,9 +287,8 @@ export function detectWorkoutIntervals(
   }
 
   const allBlocks = buildBlocks(prepared);
-  // Огрызок записи по краям не может быть ни повтором, ни эталоном отдыха, но
-  // дорастить им подтверждённую серию можно: последнее ускорение часто обрывается
-  // вместе с записью — «4×100» вместо пяти читается как ошибка.
+  // Короткий край записи не используем как эталон отдыха или начало серии.
+  // Последнее ускорение может завершить пару или дополнить готовую серию.
   const blocks = allBlocks.filter((block) => block.isValid && !block.isStub);
   const growable = allBlocks.filter((block) => block.isValid);
   if (blocks.length < P.MIN_BLOCKS) {
@@ -379,6 +378,25 @@ export function detectWorkoutIntervals(
     } else {
       clusters.push([block]);
     }
+  }
+
+  // Если часы остановлены прямо после ускорения, в середине могут остаться
+  // только два похожих повтора. Проверяем третий до отсева коротких пар.
+  const last = allBlocks.at(-1)!;
+  const rest = allBlocks.at(-2)!;
+  if (last.isStub && last.isValid && last.distance >= P.MIN_REP_METERS &&
+      last.moving >= minRepSeconds && rest.isValid &&
+      rest.pace / last.pace >= P.CONTRAST_RATIO && rest.pace - last.pace >= P.CONTRAST_ABS) {
+    const pair = clusters.find(cluster => {
+      if (cluster.length !== 2) return false;
+      const [a, b] = [...cluster].sort((x, y) => x.index - y.index);
+      if (b.index - a.index !== 2 || last.index - b.index !== 2) return false;
+      const pace = (a.pace + b.pace) / 2;
+      const distance = (a.distance + b.distance) / 2;
+      return Math.abs(last.distance - distance) <= 0.2 * distance &&
+        Math.abs(last.pace - pace) <= Math.max(P.SET_PACE_TOL_ABS, pace * P.SET_PACE_TOL);
+    });
+    if (pair) pair.push(last);
   }
 
   const distanceSets = clusters

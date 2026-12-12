@@ -596,6 +596,70 @@ await runTest("interval detector catches a repeat that opens the workout", () =>
   assert.equal(structure.work_lap_ids.includes(LAPS_58249[LAPS_58249.length - 1].id), true);
 });
 
+await runTest("overlapping summaries give way to individual laps and stream boundaries", () => {
+  // 11.12: 9050 м поверх километров, ещё два длинных круга поверх ускорений.
+  const boundaries = [
+    [0,0],[304,1001],[620,2001],[940,2998],[1260,4001],[1576,5000],[1860,6002],
+    [2137,7001],[2422,7998],[2745,9000],[3086,10001],[3104,10051],[3125,10151],
+    [3163,10254],[3186,10371],[3219,10457],[3240,10562],[3275,10653],[3298,10770],
+    [3335,10867],[3356,10977],[3362,11000],[3391,11065],[3410,11171],[3449,11269],
+    [3469,11376],[3504,11465],[3528,11594],[3571,11690],[3592,11798],[3628,11890],
+    [3647,11989],[3649,12001],[3684,12087],[3987,13000],[4329,14000],[4655,15003],[4663,15023]
+  ];
+  const distance: number[] = [];
+  for (const [index, meters] of boundaries) distance[index] = meters;
+  const time = Array.from({ length: distance.length }, (_, i) => i);
+  const streams = { distance, time, altitude: time, heartrate: time.map(() => 140),
+    cadence: [], velocity_smooth: [], latlng: [[0, 0] as [number, number]] };
+  const spans = [
+    [0,304],[304,3104],[620,940],[940,1260],[1260,1576],[1576,1860],[1860,2137],
+    [2137,2422],[2422,2745],[2745,3086],[3086,3362],[3125,3163],[3163,3186],
+    [3186,3219],[3219,3240],[3240,3275],[3275,3298],[3298,3335],[3335,3356],
+    [3356,3391],[3391,3649],[3410,3449],[3449,3469],[3469,3504],[3504,3528],
+    [3528,3571],[3571,3592],[3592,3628],[3628,3647],[3647,3684],[3684,3987],
+    [3987,4329],[4329,4655]
+  ];
+  const laps = spans.map(([start, end], i) => ({
+    id: i + 1, start_index: start, end_index: end, name: null,
+    distance_meters: distance[end] - distance[start], elapsed_time_seconds: end - start,
+    average_speed: (distance[end] - distance[start]) / (end - start),
+    average_heartrate: 145, elevation_gain: 1
+  }));
+  const workout = { average_speed: 3.221, distance_meters: 15023 };
+  const view = gpsFixModule.applyWorkoutCorrectionToView(workout, laps, streams, null);
+  assert.equal(view.laps[1].distance_meters, 1000);
+  assert.equal(view.laps[1].elapsed_time_seconds, 316);
+  assert.equal(view.laps[1].average_heartrate, 140);
+  assert.equal(view.laps[2].average_heartrate, 145);
+  assert.equal(new Set(view.laps.map(lap => lap.id)).size, view.laps.length);
+  assert.ok(view.laps.every((lap, i) => i === 0 || lap.start_index === view.laps[i - 1].end_index));
+  // Последние 20 м за 8 с не входят в импортированные круги.
+  assert.equal(view.laps.reduce((sum, lap) => sum + lap.distance_meters, 0), 15003);
+  assert.equal(laps[1].distance_meters, 9050);
+  assert.deepEqual(view.structure?.sets.map(set => set.label), ["10×100 м"]);
+  assert.deepEqual(view.structure?.segments.map(s => s.start_index),
+    [3104,3163,3219,3275,3335,3391,3449,3504,3571,3628]);
+  assert.equal(gpsFixModule.applyWorkoutCorrectionToView(workout, laps, null, null).laps, laps);
+});
+
+await runTest("a final stride confirms the series even when the first one was faster", () => {
+  // 12.12: 91 м за 17 с, два повтора за 21 с, запись закончена на 97 м за 20 с.
+  const rows = [[997,321],[1002.5,325],[1000,348],[1000.5,316],[998,365],[1002,315],
+    [827,430,309],[91,17],[130,70],[99,21],[122.5,74],[101.5,21],[119,80],[97,20]];
+  const laps = rows.map(([m, sec, moving], i) => ({
+    id: i + 1, distance_meters: m, elapsed_time_seconds: sec,
+    average_speed: m / (moving ?? sec), average_heartrate: null
+  }));
+  const workout = { average_speed: 2.918 };
+  const structure = intervalsDetectorModule.detectWorkoutIntervals(laps, workout);
+  assert.deepEqual(structure?.sets.map(set => set.label), ["4×100 м"]);
+  assert.deepEqual(structure?.work_lap_ids, [8, 10, 12, 14]);
+  // Два повтора и случайный обрыв не подтверждают серию.
+  const pair = laps.slice(8, -1);
+  assert.equal(intervalsDetectorModule.detectWorkoutIntervals([...pair,
+    { ...laps.at(-1)!, distance_meters: 35, elapsed_time_seconds: 7 }], workout), null);
+});
+
 await runTest("intervals stream parser fills null holes instead of dropping the stream", () => {
   // Suunto: первые секунды до захвата спутников + пауза внутри записи приходят как null,
   // строгий парсер выбрасывал весь distance — тренировка оставалась без потока дистанции
