@@ -132,7 +132,10 @@ const indexHtml = fs.existsSync(publicDir)
 if (indexHtml) {
   await app.register(fastifyStatic, {
     root: publicDir,
-    prefix: "/"
+    prefix: "/",
+    setHeaders(response, file) {
+      if (path.basename(file) === "index.html") response.header("Cache-Control", "no-cache");
+    }
   });
 }
 
@@ -171,10 +174,14 @@ app.post("/api/telegram/webhook/:secret", async (request, reply) => {
 
 if (indexHtml) {
   app.setNotFoundHandler(async (request, reply) => {
-    if (request.raw.url?.startsWith("/api/")) {
+    const url = request.raw.url ?? "";
+    if (url.startsWith("/api/")) {
       return reply.code(404).send({ message: "Not found" });
     }
-    return reply.type("text/html").send(indexHtml);
+    if (url.startsWith("/assets/")) {
+      return reply.header("Cache-Control", "no-store").code(404).send({ message: "Not found" });
+    }
+    return reply.header("Cache-Control", "no-cache").type("text/html").send(indexHtml);
   });
 }
 

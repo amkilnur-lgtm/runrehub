@@ -15,6 +15,26 @@ import "@fontsource/unbounded/latin-700.css";
 import "./styles.css";
 import { installPressFeedback } from "./press";
 
+// Открытая вкладка может запросить модуль, удалённый при следующей выкладке.
+let checkingBuild = false;
+window.addEventListener("vite:preloadError", async () => {
+  const entrySelector = 'script[type="module"][src^="/assets/"]';
+  const currentEntry = document.querySelector(entrySelector)?.getAttribute("src");
+  if (!currentEntry || checkingBuild) return;
+  checkingBuild = true;
+  try {
+    const response = await fetch("/", { cache: "no-store" });
+    if (!response.ok) return;
+    const latestHtml = new DOMParser().parseFromString(await response.text(), "text/html");
+    const latestEntry = latestHtml.querySelector(entrySelector)?.getAttribute("src");
+    if (latestEntry && latestEntry !== currentEntry) window.location.reload();
+  } catch {
+    // При сбое сети остаётся обычное поведение ошибки импорта.
+  } finally {
+    checkingBuild = false;
+  }
+});
+
 // Страницы — отдельными частями: старт приложения быстрее, а после первого экрана
 // остальные части тихо догружаются, чтобы переходы оставались мгновенными (см. preloadPages)
 const pageLoaders = {

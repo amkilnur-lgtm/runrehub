@@ -741,24 +741,9 @@ const STORY_LOGO_HEIGHT = 157;
 let storyLogo: string | undefined;
 
 function getStoryLogo() {
-  if (storyLogo) return storyLogo;
-
-  const source = fs.readFileSync(new URL("../../assets/story-club-logo.png", import.meta.url)).toString("base64");
-  // Белый силуэт повторяет альфа-канал логотипа. Поверх остаётся оригинальный красный RUNNING.
-  const svg = `
-    <svg xmlns="http://www.w3.org/2000/svg" width="1996" height="777" viewBox="0 0 1996 777">
-      <defs>
-        <filter id="white" x="0" y="0" width="100%" height="100%">
-          <feFlood flood-color="#fff"/>
-          <feComposite in2="SourceAlpha" operator="in"/>
-        </filter>
-        <clipPath id="running"><rect x="998" y="0" width="998" height="420"/></clipPath>
-      </defs>
-      <image href="data:image/png;base64,${source}" width="1996" height="777" filter="url(#white)"/>
-      <image href="data:image/png;base64,${source}" width="1996" height="777" clip-path="url(#running)"/>
-    </svg>`;
-  const logo = new Resvg(svg, { fitTo: { mode: "width", value: STORY_LOGO_WIDTH } }).render().asPng();
-  storyLogo = `data:image/png;base64,${logo.toString("base64")}`;
+  // Логотип подготовлен в размере шапки со сглаженными краями и прозрачным фоном.
+  const asset = new URL("../../assets/story-club-logo.png", import.meta.url);
+  storyLogo ??= `data:image/png;base64,${fs.readFileSync(asset, "base64")}`;
   return storyLogo;
 }
 
