@@ -735,6 +735,8 @@ const STORY_W = 1080;
 const STORY_H = 1920;
 const STORY_PAD = 80;
 const STORY_MAP_H = 1180;
+const STORY_HEADER_TOP = 225;
+const STORY_STATS_TOP = 1070;
 const STORY_LOGO_WIDTH = 402;
 const STORY_LOGO_HEIGHT = 157;
 
@@ -766,15 +768,16 @@ function storyDistance(meters: number) {
 }
 
 async function storyMap(points: Array<[number, number]>) {
-  // трек — между шапкой (до ~320 px) и названием пробежки (с ~980 px)
-  const box = { x: 130, y: (STORY_MAP_H - 640) / 2, centerY: 690 };
+  // Оставляем место под свечение линии (22 px) и маркеры старта и финиша.
+  const top = STORY_HEADER_TOP + STORY_LOGO_HEIGHT + 62;
+  const bottom = STORY_STATS_TOP - 76;
+  const box = { x: 130, y: (STORY_MAP_H - (bottom - top)) / 2, centerY: (top + bottom) / 2 };
   let layout: RouteLayout;
   try {
     layout = await layoutRoute(points, STORY_W, STORY_MAP_H, box, true);
   } catch {
     layout = await layoutRoute(points, STORY_W, STORY_MAP_H, box, false);
   }
-  const shift = 0;
   return h(
     "div",
     { style: { position: "absolute", left: 0, top: 0, width: STORY_W, height: STORY_MAP_H, backgroundColor: "#16181f", overflow: "hidden" } },
@@ -783,9 +786,16 @@ async function storyMap(points: Array<[number, number]>) {
         src: tile.src,
         width: tile.size,
         height: tile.size,
-        style: { position: "absolute", left: tile.left, top: tile.top + shift, width: tile.size, height: tile.size }
+        style: { position: "absolute", left: tile.left, top: tile.top, width: tile.size, height: tile.size }
       })
     ),
+    // затемнение сверху (под шапку) и плавный уход в чёрный снизу
+    h("div", {
+      style: {
+        position: "absolute", left: 0, top: 0, width: STORY_W, height: STORY_MAP_H,
+        backgroundImage: "linear-gradient(180deg, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.68) 29%, rgba(0,0,0,0) 46%, rgba(0,0,0,0) 72%, rgba(0,0,0,1) 98%)"
+      }
+    }),
     h(
       "svg",
       { width: STORY_W, height: STORY_MAP_H, viewBox: `0 0 ${STORY_W} ${STORY_MAP_H}`, style: { position: "absolute", left: 0, top: 0 } },
@@ -798,17 +808,10 @@ async function storyMap(points: Array<[number, number]>) {
       h("circle", { cx: layout.finish[0], cy: layout.finish[1], r: 20, fill: "#ffffff" }),
       h("circle", { cx: layout.finish[0], cy: layout.finish[1], r: 11, fill: COLOR.accent })
     ),
-    // затемнение сверху (под шапку) и плавный уход в чёрный снизу
-    h("div", {
-      style: {
-        position: "absolute", left: 0, top: 0, width: STORY_W, height: STORY_MAP_H,
-        backgroundImage: "linear-gradient(180deg, rgba(0,0,0,0.85) 0%, rgba(0,0,0,0) 32%, rgba(0,0,0,0) 72%, rgba(0,0,0,1) 98%)"
-      }
-    }),
     layout.tiles.length
       ? h(
           "div",
-          { style: { position: "absolute", right: 40, top: 300, fontFamily: TEXT_FONT, fontWeight: 500, fontSize: 18, color: "rgba(255,255,255,0.35)" } },
+          { style: { position: "absolute", right: STORY_PAD, top: STORY_HEADER_TOP + 111, fontFamily: TEXT_FONT, fontWeight: 500, fontSize: 18, color: "rgba(255,255,255,0.35)" } },
           "© MapTiler © OpenStreetMap"
         )
       : null
@@ -990,14 +993,14 @@ async function renderStoryLayout(
     // шапка ниже зоны интерфейса сторис: бренд крупно, справа дата
     h(
       "div",
-      { style: { position: "absolute", left: STORY_PAD, right: STORY_PAD, top: 225, justifyContent: "space-between", alignItems: "center" } },
+      { style: { position: "absolute", left: STORY_PAD, right: STORY_PAD, top: STORY_HEADER_TOP, justifyContent: "space-between", alignItems: "center" } },
       h("img", { src: getStoryLogo(), width: STORY_LOGO_WIDTH, height: STORY_LOGO_HEIGHT }),
       h("span", { style: { fontFamily: TEXT_FONT, fontWeight: 700, fontSize: 32, color: "rgba(255,255,255,0.85)" } }, input.dateLabel)
     ),
     // нижний блок с цифрами
     h(
       "div",
-      { style: { position: "absolute", left: STORY_PAD, right: STORY_PAD, top: 1070, flexDirection: "column" } },
+      { style: { position: "absolute", left: STORY_PAD, right: STORY_PAD, top: STORY_STATS_TOP, flexDirection: "column" } },
       h("span", { style: { fontFamily: TEXT_FONT, fontWeight: 800, fontSize: 46, color: COLOR.text } }, input.athleteName),
       h(
         "span",
