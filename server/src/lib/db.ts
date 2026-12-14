@@ -12,7 +12,8 @@ const { runner: runMigrations } = require("node-pg-migrate");
 const { Pool } = pg;
 
 export const pool = new Pool({
-  connectionString: config.DATABASE_URL
+  connectionString: config.DATABASE_URL,
+  options: "-c timezone=Asia/Yekaterinburg"
 });
 
 export async function ensureSchema() {

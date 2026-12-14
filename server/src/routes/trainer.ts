@@ -1,3 +1,4 @@
+import { averageHeartrateSql } from "../lib/workout-fields.js";
 import { getAthleteZones, getWorkoutZoneSeconds } from "../lib/hr-zones.js";
 import { labFileUrl } from "../lib/lab-files.js";
 import { FastifyInstance } from "fastify";
@@ -17,6 +18,7 @@ import { getWorkoutFeeling } from "../lib/workout-feeling.js";
 import { getGroupHeatmap, type HeatmapLevel } from "../lib/group-heatmap.js";
 import { getAthleteCycles, getAthleteState, type CycleLevel } from "../lib/athlete-cycles.js";
 import { getThreshold } from "../lib/pace-zones.js";
+import { getReviewQueue } from "../lib/review-queue.js";
 import { getWeeklyVolume, REVIEW_DONE_SQL } from "../lib/weekly-volume.js";
 import { getGroupRecentResults, getGroupUpcomingStarts } from "../lib/race-results.js";
 import {
@@ -80,10 +82,6 @@ async function trainerOwnsWorkout(trainerId: number, workoutId: number) {
 
 const ATHLETE_WORKOUTS_PAGE_SIZE = 20;
 
-function scheduleWorkoutAnalysis(workoutId: number) {
-  void analyzeWorkout(workoutId).catch(() => undefined);
-}
-
 type AthleteStatsRow = {
   week_distance_meters: number | string | null;
   week_moving_time_seconds: number | string | null;
@@ -142,6 +140,15 @@ async function notifyAthleteAboutCoachMessage(workoutId: number, text: string) {
 }
 
 export async function trainerRoutes(app: FastifyInstance) {
+  async function refreshWorkoutAnalysis(workoutId: number) {
+    // Правка уже сохранена. При сбое расчёта повторная отправка может обрезать трек ещё раз.
+    try {
+      await analyzeWorkout(workoutId);
+    } catch (error) {
+      app.log.error({ err: error, workoutId }, "workout analysis after correction failed");
+    }
+  }
+
   // Картинка 1080×1920 для сторис (кнопка «Поделиться»). Рендер тяжёлый — ограничиваем частоту
   app.get(
     "/api/trainer/workouts/:id/story.png",
@@ -182,10 +189,6 @@ export async function trainerRoutes(app: FastifyInstance) {
     return { url: await signStoryLink(reply, workoutId) };
   });
 
-  // Оба запроса независимы — запускаем параллельно через Promise.all
-  // Очередь «Разбор»: пробежки этой недели без отзыва тренера, от старых к новым
-  // Очередь «Разбор»: пробежки этой недели без отзыва тренера, от старых к новым,
-  // и пробежки за 14 дней, где последнее слово в обсуждении за спортсменом
   app.get("/api/trainer/club", { preHandler: requireAuth }, async (request) => {
     requireRole(request, ["trainer"]);
     return getClub(request.user.id, request.user.id, true);
@@ -218,10 +221,10 @@ export async function trainerRoutes(app: FastifyInstance) {
     // цикл — отдельным разрешением, даже если анализы тренеру закрыты
     const cycle =
       health.cycle.enabled && health.cycle.share_coach
-        ? { day: health.cycle.day, avg_length: health.cycle.avg_length, next_in_days: health.cycle.next_in_days, alert: health.cycle.alert }
+        ? { day: health.cycle.day, alert: health.cycle.alert }
         : null;
     if (!rows[0].health_share_coach) return cycle ? { shared: true, labs: [], lab_files: [], supplements: [], cycle } : { shared: false };
-    return { shared: true, labs: health.labs, lab_files: health.lab_files.map((file) => ({ ...file, url: labFileUrl(app, file.id) })), supplements: health.supplements.filter((item) => !item.stopped_on), cycle };
+    return { shared: true, labs: health.labs, lab_files: health.lab_files.map((file) => ({ ...file, url: labFileUrl(app, file.id, request.user.id) })), supplements: health.supplements.filter((item) => !item.stopped_on), cycle };
   });
 
 
@@ -239,47 +242,12 @@ export async function trainerRoutes(app: FastifyInstance) {
 
   app.get("/api/trainer/review-queue", { preHandler: requireAuth }, async (request) => {
     requireRole(request, ["trainer"]);
-    const [pending, replied] = await Promise.all([
-      pool.query(
-        `
-          select w.id, w.start_date,
-                 exists (select 1 from workout_feelings f where f.workout_id = w.id and f.pain = 'light') as has_pain
-          from workouts w
-          join users u on u.id = w.user_id
-          where u.role = 'athlete' and u.coach_id = $1
-            and w.start_date >= date_trunc('week', now())
-            and not ${REVIEW_DONE_SQL}
-        `,
-        [request.user.id]
-      ),
-      pool.query(
-        `
-          select w.id, last.created_at, last.body
-          from workouts w
-          join users u on u.id = w.user_id
-          join lateral (
-            select c.author_id, c.created_at, c.body from workout_comments c
-            where c.workout_id = w.id and c.is_private order by c.created_at desc, c.id desc limit 1
-          ) last on true
-          where u.role = 'athlete' and u.coach_id = $1
-            and last.author_id = w.user_id
-            and last.created_at >= now() - interval '14 days'
-            -- пропущено после этого ответа — не возвращаем
-            and not exists (select 1 from review_skips rs where rs.workout_id = w.id and rs.coach_id = $1 and rs.skipped_at >= last.created_at)
-        `,
-        [request.user.id]
-      )
-    ]);
-    const repliedIds = replied.rows.map((row) => Number(row.id));
-    const pendingIds = pending.rows
-      // пробежки с болью — первыми (отчёт «Страница тренера и клуба»), дальше от старых к новым
-      .sort((a, b) => Number(b.has_pain) - Number(a.has_pain) || new Date(a.start_date).getTime() - new Date(b.start_date).getTime())
-      .map((row) => Number(row.id))
-      .filter((id) => !repliedIds.includes(id));
-    // ответы спортсменов — первыми: на них ждут ответа
+    const queue = await getReviewQueue(request.user.id);
     return {
-      workoutIds: [...repliedIds, ...pendingIds],
-      replies: replied.rows.map((row) => ({ workoutId: Number(row.id), body: String(row.body), created_at: row.created_at }))
+      workoutIds: queue.map((row) => row.id),
+      replies: queue.filter((row) => row.reply_at).map((row) => ({
+        workoutId: row.id, body: row.reply_body, created_at: row.reply_at, previousMessage: row.previous_message
+      }))
     };
   });
 
@@ -372,7 +340,7 @@ export async function trainerRoutes(app: FastifyInstance) {
   app.get("/api/trainer/dashboard", { preHandler: requireAuth }, async (request) => {
     requireRole(request, ["trainer"]);
 
-    const [athletesResult, workoutsResult, summaryResult, connectedResult, leadersResult, pendingResult] = await Promise.all([
+    const [athletesResult, workoutsResult, summaryResult, connectedResult, leadersResult, reviewQueue] = await Promise.all([
       pool.query(
         `
           select u.id, u.full_name, u.username, u.avatar_url,
@@ -392,7 +360,7 @@ export async function trainerRoutes(app: FastifyInstance) {
             w.start_date,
             coalesce(wc.corrected_distance_meters, w.distance_meters) as distance_meters,
             coalesce(wc.corrected_moving_time_seconds, w.moving_time_seconds) as moving_time_seconds,
-            coalesce(wc.corrected_average_heartrate, w.average_heartrate) as average_heartrate,
+            ${averageHeartrateSql} as average_heartrate,
             coalesce(wc.corrected_average_speed, w.average_speed) as average_speed,
             u.full_name as athlete_name,
             u.avatar_url as athlete_avatar_url,
@@ -463,17 +431,7 @@ export async function trainerRoutes(app: FastifyInstance) {
         `,
         [request.user.id]
       ),
-      pool.query(
-        `
-          select count(*) as pending_count, min(w.start_date) as oldest_pending_at
-          from workouts w
-          join users u on u.id = w.user_id
-          where u.role = 'athlete' and u.coach_id = $1
-            and w.start_date >= date_trunc('week', now())
-            and not ${REVIEW_DONE_SQL}
-        `,
-        [request.user.id]
-      )
+      getReviewQueue(request.user.id)
     ]);
 
     const [volume, upcomingStarts] = await Promise.all([
@@ -488,8 +446,11 @@ export async function trainerRoutes(app: FastifyInstance) {
       recentWorkouts: workoutsResult.rows,
       connectedAthletesCount: Number(connectedResult.rows[0]?.connected_count ?? 0),
       feedback: {
-        pendingCount: Number(pendingResult.rows[0]?.pending_count ?? 0),
-        oldestPendingAt: pendingResult.rows[0]?.oldest_pending_at ?? null
+        pendingCount: reviewQueue.length,
+        oldestPendingAt: reviewQueue.reduce<Date | null>(
+          (oldest, row) => !oldest || row.start_date < oldest ? row.start_date : oldest, null
+        ),
+        preview: reviewQueue.slice(0, 3).map(({ reply_body, reply_at, ...workout }) => workout)
       },
       upcomingStarts,
       groupWeeks: {
@@ -600,7 +561,7 @@ export async function trainerRoutes(app: FastifyInstance) {
                 coalesce(wc.corrected_moving_time_seconds, w.moving_time_seconds) as moving_time_seconds,
                 coalesce(wc.corrected_elevation_gain, w.elevation_gain) as elevation_gain,
                 coalesce(wc.corrected_average_speed, w.average_speed) as average_speed,
-                coalesce(wc.corrected_average_heartrate, w.average_heartrate) as average_heartrate
+                ${averageHeartrateSql} as average_heartrate
               from workouts w
               left join workout_corrections wc on wc.workout_id = w.id
               where w.user_id = $1
@@ -624,7 +585,7 @@ export async function trainerRoutes(app: FastifyInstance) {
                 coalesce(wc.corrected_moving_time_seconds, w.moving_time_seconds) as moving_time_seconds,
                 coalesce(wc.corrected_elevation_gain, w.elevation_gain) as elevation_gain,
                 coalesce(wc.corrected_average_speed, w.average_speed) as average_speed,
-                coalesce(wc.corrected_average_heartrate, w.average_heartrate) as average_heartrate
+                ${averageHeartrateSql} as average_heartrate
               from workouts w
               left join workout_corrections wc on wc.workout_id = w.id
               where w.user_id = $1
@@ -901,7 +862,7 @@ export async function trainerRoutes(app: FastifyInstance) {
     }
 
     await upsertWorkoutCorrection(workoutId, request.user.id, "gps_autofix", preview);
-    scheduleWorkoutAnalysis(workoutId);
+    await refreshWorkoutAnalysis(workoutId);
     const correction = await getActiveWorkoutCorrection(workoutId);
     const correctedView = applyWorkoutCorrectionToView(workout, lapsResult.rows, streams, correction);
 
@@ -933,7 +894,7 @@ export async function trainerRoutes(app: FastifyInstance) {
     }
 
     await deleteWorkoutCorrection(workoutId);
-    scheduleWorkoutAnalysis(workoutId);
+    await refreshWorkoutAnalysis(workoutId);
     return { ok: true };
   });
 
@@ -1047,7 +1008,7 @@ export async function trainerRoutes(app: FastifyInstance) {
     }
 
     await upsertWorkoutCorrection(workoutId, request.user.id, "manual_distance", preview);
-    scheduleWorkoutAnalysis(workoutId);
+    await refreshWorkoutAnalysis(workoutId);
     const updatedCorrection = await getActiveWorkoutCorrection(workoutId);
     const finalView = applyWorkoutCorrectionToView(workout, lapsResult.rows, streams, updatedCorrection);
 
@@ -1169,7 +1130,7 @@ export async function trainerRoutes(app: FastifyInstance) {
     }
 
     await upsertWorkoutCorrection(workoutId, request.user.id, "manual_time", preview);
-    scheduleWorkoutAnalysis(workoutId);
+    await refreshWorkoutAnalysis(workoutId);
     const updatedCorrection = await getActiveWorkoutCorrection(workoutId);
     const finalView = applyWorkoutCorrectionToView(workout, lapsResult.rows, streams, updatedCorrection);
 
@@ -1219,9 +1180,11 @@ export async function trainerRoutes(app: FastifyInstance) {
       max_heartrate: number | null;
     };
 
-    // Круги хранят индексы исходного стрима; gps-автофикс его переиндексирует,
-    // поэтому поверх автофикса круги не переносим (там их и нет — только сплиты).
-    const trimLaps = correction?.kind === "gps_autofix" ? [] : lapsResult.rows;
+    // После удаления скачков круги уже привязаны к исправленному треку.
+    // Если сохранились только сплиты без индексов, buildTrimPreview построит их заново.
+    const trimLaps = correctedView.laps.map((lap) => ({
+      ...lap, start_index: lap.start_index ?? null, end_index: lap.end_index ?? null
+    }));
     const preview = buildTrimPreview(
       currentWorkout,
       trimLaps,
@@ -1286,7 +1249,9 @@ export async function trainerRoutes(app: FastifyInstance) {
       max_heartrate: number | null;
     };
 
-    const trimLaps = correction?.kind === "gps_autofix" ? [] : lapsResult.rows;
+    const trimLaps = correctedView.laps.map((lap) => ({
+      ...lap, start_index: lap.start_index ?? null, end_index: lap.end_index ?? null
+    }));
     const preview = buildTrimPreview(
       currentWorkout,
       trimLaps,
@@ -1299,7 +1264,7 @@ export async function trainerRoutes(app: FastifyInstance) {
     }
 
     await upsertWorkoutCorrection(workoutId, request.user.id, "trim", preview);
-    scheduleWorkoutAnalysis(workoutId);
+    await refreshWorkoutAnalysis(workoutId);
     const updatedCorrection = await getActiveWorkoutCorrection(workoutId);
     const finalView = applyWorkoutCorrectionToView(workout, lapsResult.rows, streams, updatedCorrection);
 
@@ -1323,14 +1288,13 @@ export async function trainerRoutes(app: FastifyInstance) {
               coalesce(wc.corrected_distance_meters, w.distance_meters)::float8 as distance_meters,
               coalesce(wc.corrected_moving_time_seconds, w.moving_time_seconds, 0)::float8 as moving_time_seconds,
               coalesce(wc.corrected_elevation_gain, w.elevation_gain, 0)::float8 as elevation_gain,
-              w.average_heartrate
+              ${averageHeartrateSql} as average_heartrate
        from workouts w
        join users u on u.id = w.user_id
        left join workout_corrections wc on wc.workout_id = w.id
        where u.coach_id = $1 and u.role = 'athlete' and w.start_date >= $2 and w.start_date < $3
          and ($4::int is null or u.id = $4)
-       order by w.start_date desc
-       limit 300`,
+       order by w.start_date desc, w.id desc`,
       [request.user.id, q.from, q.to, q.athlete ?? null]
     );
     const zones = await getWorkoutZoneSeconds(rows.map((row) => Number(row.id)));

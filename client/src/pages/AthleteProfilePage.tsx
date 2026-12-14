@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { PbGrid } from "../components/PbGrid";
@@ -6,8 +5,7 @@ import { formatRaceTime } from "../components/Results";
 import { UserAvatar } from "../components/UserAvatar";
 import { useApi } from "../hooks/useApi";
 import { formatKm, formatPace, pluralRu } from "../lib";
-import { congratulate } from "../lib-congrats";
-import { useToast } from "../components/ToastProvider";
+import { useClubLike } from "../lib-congrats";
 import { getTelegramWebApp, isTelegramMiniApp } from "../telegram";
 
 // Страница одногруппника (утверждённый макет): кто это → одна кнопка по моменту →
@@ -85,6 +83,7 @@ type TeammateProfile = {
   moment: {
     kind: "record" | "luck" | "support" | "welcome";
     workoutId: number | null;
+    liked?: boolean;
   } | null;
 };
 
@@ -117,16 +116,6 @@ const MONTHS_FULL = [
   "декабря",
 ];
 const WEEKDAYS = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
-
-const MOMENT_COPY = {
-  record: { label: "Поздравить с рекордом", text: "Поздравляю с рекордом! 🎉" },
-  luck: { label: "Пожелать удачи", text: "Удачи на старте! 💪" },
-  support: { label: "Поддержать", text: "Ждём тебя на пробежках! 💙" },
-  welcome: {
-    label: "Поприветствовать",
-    text: "Привет! Рады видеть тебя в клубе 👋",
-  },
-} as const;
 
 function firstName(fullName: string) {
   return fullName.split(" ")[0] ?? fullName;
@@ -179,8 +168,7 @@ function openTelegram(username: string) {
 
 export function AthleteProfilePage() {
   const params = useParams();
-  const showToast = useToast();
-  const [congratulated, setCongratulated] = useState(false);
+  const { like, liked, busy } = useClubLike();
   const navigate = useNavigate();
   const { data, error } = useApi<TeammateProfile>(
     `/api/athlete/athletes/${params.id}/profile`,
@@ -213,26 +201,8 @@ export function AthleteProfilePage() {
     .join(" · ");
   const lastRun = data.last_run_at ? new Date(data.last_run_at) : null;
 
-  // «Поздравить / Пожелать удачи» — лайк его последней пробежки: общаемся в чате группы в Telegram
-  const primary =
-    moment && moment.workoutId
-      ? {
-          label: congratulated ? "Отправили ✓" : MOMENT_COPY[moment.kind].label,
-          onClick: async () => {
-            if (congratulated) return;
-            try {
-              await congratulate(moment.workoutId!);
-              setCongratulated(true);
-              showToast("success", `${name} увидит лайк на последней пробежке`);
-            } catch (error) {
-              showToast(
-                "error",
-                error instanceof Error ? error.message : "Не получилось",
-              );
-            }
-          },
-        }
-      : null;
+  const targetId = moment?.workoutId;
+  const alreadyLiked = !!targetId && (moment?.liked || liked.includes(targetId));
   const telegram = athlete.telegram_username;
 
   return (
@@ -327,15 +297,15 @@ export function AthleteProfilePage() {
       </section>
 
       {/* приложение и так внутри Telegram — отдельной кнопки «Написать в Telegram» нет */}
-      {primary ? (
+      {targetId ? (
         <div className="mate-act">
           <button
             type="button"
             className="ds-btn ds-btn-1"
-            onClick={() => void primary.onClick()}
-            disabled={congratulated}
+            onClick={() => void like(targetId)}
+            disabled={!!busy || alreadyLiked}
           >
-            {primary.label}
+            {alreadyLiked ? "Лайк поставлен ✓" : "Поставить лайк пробежке"}
           </button>
         </div>
       ) : null}

@@ -414,9 +414,7 @@ async function fetchActivityStreams(apiKey: string, activityId: string) {
     apiKey,
     `/activity/${encodeURIComponent(activityId)}/streams?types=${types}`
   );
-  if (!response.ok) {
-    return null;
-  }
+  if (!response.ok) throw new Error(`INTERVALS_STREAMS_FAILED status=${response.status}`);
 
   const entries = (await response.json()) as StreamEntry[];
   const byType = new Map(entries.map((entry) => [entry.type, entry]));
@@ -452,11 +450,10 @@ async function fetchActivityLaps(apiKey: string, activityId: string) {
     apiKey,
     `/activity/${encodeURIComponent(activityId)}/intervals`
   );
-  if (!response.ok) {
-    return [];
-  }
+  if (!response.ok) throw new Error(`INTERVALS_LAPS_FAILED status=${response.status}`);
   const payload = (await response.json()) as { icu_intervals?: IntervalsLap[] };
-  return (payload.icu_intervals ?? []).filter((lap) => !isRemainderLap(lap));
+  if (!Array.isArray(payload.icu_intervals)) throw new Error("INTERVALS_LAPS_INVALID");
+  return payload.icu_intervals.filter((lap) => !isRemainderLap(lap));
 }
 
 async function isDeletedActivity(userId: number, activity: IntervalsActivity) {
@@ -491,6 +488,10 @@ async function syncSingleIntervalsActivity(userId: number, apiKey: string, activ
     }
   }
 
+  const [laps, streamsData] = await Promise.all([
+    fetchActivityLaps(apiKey, activity.id),
+    fetchActivityStreams(apiKey, activity.id)
+  ]);
   const client = await pool.connect();
   let workoutId: number;
   let isNewWorkout = false;
@@ -568,11 +569,6 @@ async function syncSingleIntervalsActivity(userId: number, apiKey: string, activ
     workoutId = workoutResult.rows[0].id as number;
     isNewWorkout = workoutResult.rows[0].inserted === true;
 
-    const [laps, streamsData] = await Promise.all([
-      fetchActivityLaps(apiKey, activity.id),
-      fetchActivityStreams(apiKey, activity.id)
-    ]);
-
     await client.query(`delete from workout_laps where workout_id = $1`, [workoutId]);
     if (laps.length > 0) {
       await client.query(
@@ -609,29 +605,14 @@ async function syncSingleIntervalsActivity(userId: number, apiKey: string, activ
       );
     }
 
+    await saveActivityStreams(workoutId, streamsData.streams, client);
+    await applyLapElevationChanges(workoutId, streamsData.streams.altitude, client);
+    if (streamsData.deviceElevationGain !== null) {
+      await client.query(`update workouts set elevation_gain = $2 where id = $1`, [workoutId, streamsData.deviceElevationGain]);
+    }
+    if (isNewWorkout) await enqueueNewWorkoutTelegramNotification(workoutId, client);
     await client.query("COMMIT");
 
-    if (streamsData) {
-      await saveActivityStreams(workoutId, streamsData.streams);
-      await applyLapElevationChanges(workoutId, streamsData.streams.altitude);
-      // набор по барометру часов вместо total_elevation_gain с коррекцией по карте;
-      // без потока с часов остаётся значение intervals.icu
-      if (streamsData.deviceElevationGain !== null) {
-        await pool.query(`update workouts set elevation_gain = $2 where id = $1`, [
-          workoutId,
-          streamsData.deviceElevationGain
-        ]);
-      }
-    } else {
-      // повторы уже исчерпаны — тренировка осталась со старыми потоками, и молча
-      // такое не заметить: без стримов не считаются ни анализ, ни GPS-фикс
-      addStravaEvent({
-        source: "system",
-        level: "warn",
-        message: "intervals streams unavailable",
-        details: { workoutId, activityId: activity.id }
-      });
-    }
     // Авто-фикс GPS при поступлении — только явно битые заезды, не блокируя импорт
     void maybeAutoFixWorkoutGps(userId, workoutId, activity.average_speed).catch((error) => {
       addStravaEvent({
@@ -657,10 +638,6 @@ async function syncSingleIntervalsActivity(userId: number, apiKey: string, activ
     throw err;
   } finally {
     client.release();
-  }
-
-  if (isNewWorkout) {
-    await enqueueNewWorkoutTelegramNotification(workoutId);
   }
 
   return { workoutId, isNewWorkout, deduped: false };
@@ -821,13 +798,19 @@ export async function syncIntervalsLatestActivities(
     const activities = (await response.json()) as IntervalsActivity[];
     const runningActivities = activities.filter(isRunningActivity);
     let imported = 0;
+    let firstFailure: Error | undefined;
     for (const activity of runningActivities) {
-      const result = await syncSingleIntervalsActivity(userId, apiKey, activity);
-      // повторный проход по уже импортированной тренировке — обновление, не импорт
-      if (result.isNewWorkout) {
-        imported += 1;
+      try {
+        const result = await syncSingleIntervalsActivity(userId, apiKey, activity);
+        if (result.isNewWorkout) imported += 1;
+      } catch (error) {
+        firstFailure ??= error instanceof Error ? error : new Error(String(error));
+        // Не продолжаем нагружать источник после исчерпания лимита запросов.
+        if (firstFailure.message.includes("status=429") || String(error).includes("status=429")) break;
       }
     }
+    // Не сдвигаем дату успешной синхронизации, чтобы повторить неполную запись.
+    if (firstFailure) throw firstFailure;
 
     const finishedAt = new Date();
     await markSyncCompleted(userId, finishedAt, deepDue || !connection.last_synced_at);

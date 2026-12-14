@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
-import { DEFAULT_HR_ZONES, zoneIndex, zoneRangeLabels, type AthleteHrZones } from "../lib-hrzones";
+import { DEFAULT_HR_ZONES, workoutZoneShares, type AthleteHrZones } from "../lib-hrzones";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { api } from "../api";
@@ -16,7 +16,7 @@ import { prepareHeartRateChart } from "../chart/heartrate-chart";
 import { buildIntervalBands } from "../chart/interval-bands";
 import { formatPaceSeconds, preparePaceChart } from "../chart/pace-chart";
 import { forgetApiCache, useApi } from "../hooks/useApi";
-import { formatDistance, formatDuration, formatPace, pluralRu } from "../lib";
+import { clubDay, formatDistance, formatDuration, formatPace, pluralRu } from "../lib";
 import { WorkoutData } from "../types/workout";
 
 const WorkoutRouteMap = lazy(async () =>
@@ -37,15 +37,15 @@ function formatLapElevation(value: number | null | undefined) {
   return rounded > 0 ? `+${rounded}` : `−${Math.abs(rounded)}`;
 }
 
-function formatLapDistanceKilometers(distanceMeters: number) {
+export function formatLapDistance(distanceMeters: number, meters: boolean) {
   if (!Number.isFinite(distanceMeters) || distanceMeters <= 0) {
     return "0.00";
   }
 
-  return (distanceMeters / 1000).toFixed(2);
+  return meters ? String(Math.round(distanceMeters)) : (distanceMeters / 1000).toFixed(2).replace(".", ",");
 }
 
-function formatLapTime(seconds: number) {
+export function formatLapTime(seconds: number) {
   if (!Number.isFinite(seconds) || seconds <= 0) {
     return "—";
   }
@@ -59,47 +59,22 @@ function formatLapTime(seconds: number) {
 const WEEKDAYS = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"];
 const MONTHS_GEN = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
 
-function longWorkoutDate(date: Date) {
-  const time = date.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+function longWorkoutDate(value: Date) {
+  const date = clubDay(value);
+  const time = value.toLocaleTimeString("ru-RU", { timeZone: "Asia/Yekaterinburg", hour: "2-digit", minute: "2-digit" });
   return `${WEEKDAYS[date.getDay()]}, ${date.getDate()} ${MONTHS_GEN[date.getMonth()]} · ${time}`;
 }
 
 function formatKmShort(meters: number) {
-  return (meters / 1000).toLocaleString("ru-RU", { minimumFractionDigits: 1, maximumFractionDigits: meters >= 100000 ? 0 : 2 });
+  return (meters / 1000).toLocaleString("ru-RU", { minimumFractionDigits: meters >= 100000 ? 0 : 1, maximumFractionDigits: meters >= 100000 ? 0 : 2 });
 }
 
 type HrZoneShare = { label: string; percent: number };
 
 export function heartRateZones(streams: WorkoutData["streams"], zones: AthleteHrZones | null | undefined): HrZoneShare[] | null {
   const bounds = (zones ?? DEFAULT_HR_ZONES).bounds;
-  const hr = streams?.heartrate ?? [];
-  const time = streams?.time ?? [];
-  const size = Math.min(hr.length, time.length);
-  if (size < 30) return null;
-  const seconds = [0, 0, 0, 0, 0];
-  for (let index = 1; index < size; index += 1) {
-    const dt = time[index]! - time[index - 1]!;
-    const bpm = hr[index]!;
-    if (!(dt > 0 && dt <= 30) || !(bpm >= 60 && bpm <= 230)) continue;
-    seconds[zoneIndex(bpm, bounds)] += dt;
-  }
-  const total = seconds.reduce((sum, value) => sum + value, 0);
-  if (total < 60) return null;
-  // проценты в сумме ровно 100
-  const raw = seconds.map((value) => (value / total) * 100);
-  const percents = raw.map(Math.floor);
-  let rest = 100 - percents.reduce((sum, value) => sum + value, 0);
-  raw
-    .map((value, index) => ({ index, frac: value - Math.floor(value) }))
-    .sort((a, b) => b.frac - a.frac)
-    .forEach(({ index }) => {
-      if (rest > 0) {
-        percents[index] += 1;
-        rest -= 1;
-      }
-    });
-  const labels = zoneRangeLabels(bounds);
-  return labels.map((label, index) => ({ label: `${index + 1} · ${label}`, percent: percents[index]! }));
+  const shares = workoutZoneShares(streams?.heartrate ?? [], streams?.time ?? [], bounds);
+  return shares?.map(({ label, percent }, index) => ({ label: `${index + 1} · ${label}`, percent })) ?? null;
 }
 
 function paceOf(speed: number | null | undefined) {
@@ -804,6 +779,7 @@ export function WorkoutPage({ mode }: { mode: "trainer" | "athlete" }) {
   const visibleLaps = showingWork ? workLaps : data.laps;
   const personalZones = data.hr_zones ?? DEFAULT_HR_ZONES;
   const hrZones = heartRateZones(data.streams, personalZones);
+  const showMeters = visibleLaps.some((lap) => lap.distance_meters < 1000) && visibleLaps.every((lap) => lap.distance_meters < 10000);
   const paceSummary = buildPaceSummary(data.laps, workLaps, data.structure);
   const hrSummary = hrZones ? buildHrSummary(hrZones) : null;
   const startDate = data.workout.start_date ? new Date(data.workout.start_date) : null;
@@ -993,7 +969,7 @@ export function WorkoutPage({ mode }: { mode: "trainer" | "athlete" }) {
             <thead>
               <tr>
                 <th scope="col">#</th>
-                <th scope="col">Км</th>
+                <th scope="col">{showMeters ? "М" : "Км"}</th>
                 <th scope="col">Время</th>
                 <th scope="col">Темп</th>
                 <th scope="col">Пульс</th>
@@ -1005,7 +981,7 @@ export function WorkoutPage({ mode }: { mode: "trainer" | "athlete" }) {
                 <tr key={lap.id} className={workLapIds.has(lap.id) ? "is-work" : undefined}>
                   {/* в «Рабочих» отрезки нумеруются подряд, как подписи над графиком */}
                   <td>{index + 1}</td>
-                  <td>{formatLapDistanceKilometers(lap.distance_meters).replace(".", ",")}</td>
+                  <td>{formatLapDistance(lap.distance_meters, showMeters)}</td>
                   <td>
                     {/* серия по времени (манеж без GPS) — выделяем время движения отрезка, а не темп */}
                     {timedLapIds.has(lap.id) ? (

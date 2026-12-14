@@ -4,7 +4,7 @@ import type { PointerEvent as ReactPointerEvent } from "react";
 import { CHART_HEIGHT, CHART_WIDTH, projectX, projectY, unprojectX } from "../chart/chart-utils";
 import { ChartModel, IntervalBand, IntervalBandLabel } from "../types/workout";
 
-const LABEL_MIN_GAP_PX = 8;
+const LABEL_MIN_GAP_PX = 5;
 
 export function StreamChart({
   title,
@@ -45,7 +45,7 @@ export function StreamChart({
 
   // Подписи серий стоят по центру своей группы полос и не обрезаются по её
   // ширине, поэтому на узком экране соседние могут наехать друг на друга.
-  // Замеряем после отрисовки: крайние подтягиваем внутрь графика, наехавшие прячем.
+  // Замеряем после отрисовки: крайние подтягиваем внутрь графика, соседние номера разводим по строкам.
   useLayoutEffect(() => {
     const row = labelsRef.current;
     if (!row) {
@@ -70,16 +70,15 @@ export function StreamChart({
         }
       }
 
-      let lastRight = Number.NEGATIVE_INFINITY;
+      const ends: number[] = [];
       for (const item of items) {
         const box = item.getBoundingClientRect();
-        if (box.left < lastRight + LABEL_MIN_GAP_PX) {
-          item.style.visibility = "hidden";
-          continue;
-        }
-
-        lastRight = box.right;
+        const free = ends.findIndex((right) => box.left >= right + LABEL_MIN_GAP_PX);
+        const line = free < 0 ? ends.length : free;
+        item.style.top = `${line * 15}px`;
+        ends[line] = box.right;
       }
+      row.style.height = `${Math.max(1, ends.length) * 15}px`;
     };
 
     layout();

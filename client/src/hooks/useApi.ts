@@ -4,6 +4,16 @@ import { api } from "../api";
 // Память последних ответов по адресу: при возврате «назад» экран сразу рисуется
 // прежними данными (и прокрутка встаёт на место), а свежие подтягиваются в фоне
 const cache = new Map<string, unknown>();
+let generation = 0;
+export function resetSessionCache() {
+  generation++;
+  cache.clear();
+}
+
+export function sessionGeneration() {
+  return generation;
+}
+
 const CACHE_LIMIT = 40;
 
 function remember(url: string, value: unknown) {
@@ -18,9 +28,10 @@ function remember(url: string, value: unknown) {
 // после изменений (удалили, переименовали) старый ответ не показываем
 // заранее загрузить ответ в кэш (соседние вкладки, переключатели) — переход без ожидания
 export function prefetchApi(url: string) {
-  if (cache.has(url)) return;
+  if (cache.has(url) || url.endsWith("/health")) return;
+  const started = generation;
   void api(url)
-    .then((res) => remember(url, res))
+    .then((res) => { if (started === generation) remember(url, res); })
     .catch(() => undefined);
 }
 
@@ -45,6 +56,7 @@ export function useApi<T>(url: string | null) {
     if (!url) return;
 
     let isMounted = true;
+    const started = generation;
     // другой адрес (перешли к другому спортсмену) — чужие данные не показываем;
     // если этот адрес уже открывали — сразу показываем запомненный ответ
     if (loadedUrl.current !== url) {
@@ -58,8 +70,8 @@ export function useApi<T>(url: string | null) {
 
     api<T>(url)
       .then((res) => {
-        if (isMounted) {
-          remember(url, res);
+        if (isMounted && started === generation) {
+          if (!url.endsWith("/health")) remember(url, res);
           setData(res);
         }
       })
@@ -79,5 +91,5 @@ export function useApi<T>(url: string | null) {
     };
   }, [url, tick]);
 
-  return { data, loading, error, refresh };
+  return { data: loadedUrl.current === url ? data : null, loading, error, refresh };
 }

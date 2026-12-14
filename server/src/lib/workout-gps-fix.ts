@@ -1219,9 +1219,8 @@ function rebuildCorrectedLaps(
     const lapHeartRateValues = correctedIndices
       .map((index) => correctedStreams.heartrate[index])
       .filter((value) => Number.isFinite(value) && value > 0);
-    const lapAltitudeValues = correctedIndices
-      .map((index) => correctedStreams.altitude[index])
-      .filter((value) => Number.isFinite(value));
+    const startAltitude = correctedStreams.altitude[firstIndex];
+    const endAltitude = correctedStreams.altitude[lastIndex];
 
     result.push({
       id: lap.id,
@@ -1232,7 +1231,9 @@ function rebuildCorrectedLaps(
       average_heartrate: lapHeartRateValues.length
         ? lapHeartRateValues.reduce((sum, value) => sum + value, 0) / lapHeartRateValues.length
         : null,
-      elevation_gain: 0,
+      // Столбец высоты в таблице кругов показывает перепад со знаком.
+      elevation_gain: Number.isFinite(startAltitude) && Number.isFinite(endAltitude)
+        ? endAltitude - startAltitude : null,
       // индексы нужны разметке рабочих отрезков, чтобы подсветить их на графиках
       start_index: firstIndex,
       end_index: lastIndex
@@ -2027,5 +2028,10 @@ export async function upsertWorkoutCorrection(
 }
 
 export async function deleteWorkoutCorrection(workoutId: number) {
-  await pool.query(`delete from workout_corrections where workout_id = $1`, [workoutId]);
+  await pool.query(
+    `with removed as (delete from workout_corrections where workout_id = $1 returning workout_id),
+          clear_hr as (delete from workout_hr_zones where workout_id in (select workout_id from removed))
+     delete from workout_pace_zones where workout_id in (select workout_id from removed)`,
+    [workoutId]
+  );
 }

@@ -7,7 +7,7 @@ import type { FastifyInstance } from "fastify";
 import { pool } from "./db.js";
 
 // Файлы анализов: server/uploads/labs (тот же docker volume, что и аватары, но НЕ под статикой —
-// статика отдаёт только uploads/avatars). Открываются по подписанной ссылке на 10 минут.
+// статика отдаёт только uploads/avatars). Открываются по подписанной ссылке на 30 минут.
 export const LAB_MIME = new Map([
   ["application/pdf", "pdf"],
   ["image/jpeg", "jpg"],
@@ -48,20 +48,51 @@ export async function saveLabFile(userId: number, input: { buffer: Buffer; mime:
   if (input.buffer.length > MAX_LAB_BYTES) throw Object.assign(new Error("Файл больше 10 МБ"), { statusCode: 400 });
   await fs.mkdir(labsDir, { recursive: true });
   const storedName = `u${userId}-${Date.now()}-${crypto.randomBytes(8).toString("hex")}.${ext}`;
-  await fs.writeFile(path.join(labsDir, storedName), input.buffer);
-  await pool.query(
-    `insert into lab_files (user_id, taken_on, title, mime, size_bytes, stored_name, original_name) values ($1, $2, $3, $4, $5, $6, $7)`,
-    [userId, input.takenOn, input.title, input.mime, input.buffer.length, storedName, input.originalName]
-  );
+  const file = path.join(labsDir, storedName);
+  try {
+    await fs.writeFile(file, input.buffer);
+    const saved = await pool.query(
+      `insert into lab_files (user_id, taken_on, title, mime, size_bytes, stored_name, original_name)
+       select id, $2, $3, $4, $5, $6, $7 from users where id = $1 and health_consent_at is not null for update`,
+      [userId, input.takenOn, input.title, input.mime, input.buffer.length, storedName, input.originalName]
+    );
+    if (!saved.rowCount) throw Object.assign(new Error("Сначала подтвердите согласие"), { statusCode: 403 });
+  } catch (error) {
+    await fs.rm(file, { force: true });
+    throw error;
+  }
+}
+
+export async function flushLabDeletions() {
+  const { rows } = await pool.query(`select stored_name from pending_lab_deletions order by queued_at limit 100`);
+  for (const { stored_name } of rows) {
+    try {
+      await fs.rm(path.join(labsDir, path.basename(stored_name)), { force: true });
+      await pool.query(`delete from pending_lab_deletions where stored_name = $1`, [stored_name]);
+    } catch (error) {
+      // Неудачный файл не должен задерживать остальные.
+      await pool.query(`update pending_lab_deletions set queued_at = now() where stored_name = $1`, [stored_name]);
+      console.error("Не удалось удалить вложение", (error as NodeJS.ErrnoException).code);
+    }
+  }
 }
 
 export async function deleteLabFile(userId: number, fileId: number) {
-  const { rows } = await pool.query(`delete from lab_files where id = $1 and user_id = $2 returning stored_name`, [fileId, userId]);
-  if (rows[0]) await fs.rm(path.join(labsDir, path.basename(String(rows[0].stored_name))), { force: true });
+  await pool.query(`delete from lab_files where id = $1 and user_id = $2`, [fileId, userId]);
+  await flushLabDeletions();
 }
 
-export async function readLabFile(fileId: number) {
-  const { rows } = await pool.query(`select user_id, mime, stored_name, original_name, taken_on from lab_files where id = $1`, [fileId]);
+export async function readLabFile(fileId: number, viewerId: number) {
+  // Ссылка из Telegram открывается без cookie. Проверяем, сохранился ли доступ
+  // у получателя ссылки с момента её выдачи, в том числе при смене тренера.
+  const { rows } = await pool.query(
+    `select f.user_id, f.mime, f.stored_name, f.original_name, f.taken_on
+       from lab_files f join users u on u.id = f.user_id
+      where f.id = $1 and u.health_consent_at is not null
+        and (u.id = $2 or (u.role = 'athlete' and u.health_share_coach and u.coach_id = $2
+             and exists (select 1 from users c where c.id = $2 and c.role = 'trainer')))`,
+    [fileId, viewerId]
+  );
   const row = rows[0];
   if (!row) return null;
   const buffer = await fs.readFile(path.join(labsDir, path.basename(String(row.stored_name)))).catch(() => null);
@@ -69,12 +100,7 @@ export async function readLabFile(fileId: number) {
   return { userId: Number(row.user_id), mime: String(row.mime), buffer, name: String(row.original_name ?? `analysis-${day(row.taken_on)}`) };
 }
 
-export async function deleteAllLabFiles(userId: number) {
-  const { rows } = await pool.query(`delete from lab_files where user_id = $1 returning stored_name`, [userId]);
-  for (const row of rows) await fs.rm(path.join(labsDir, path.basename(String(row.stored_name))), { force: true });
-}
-
 // подписанная ссылка на файл: тот же секрет, что у сессий, но kind «lab» — входа на сайт не даёт
-export function labFileUrl(app: FastifyInstance, fileId: number) {
-  return `/api/lab-file?t=${encodeURIComponent(app.jwt.sign({ kind: "lab", fileId } as never, { expiresIn: "30m" }))}`;
+export function labFileUrl(app: FastifyInstance, fileId: number, viewerId: number) {
+  return `/api/lab-file?t=${encodeURIComponent(app.jwt.sign({ kind: "lab", fileId, viewerId } as never, { expiresIn: "30m" }))}`;
 }

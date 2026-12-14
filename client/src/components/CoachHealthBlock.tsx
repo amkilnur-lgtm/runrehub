@@ -8,8 +8,6 @@ import {
 
 type CoachCycle = {
   day: number | null;
-  avg_length: number | null;
-  next_in_days: number | null;
   alert: boolean;
 } | null;
 
@@ -63,9 +61,7 @@ export function CoachHealthBlock({ athleteId, part }: { athleteId: number; part:
               <span style={{ whiteSpace: "normal" }}>
                 {data.cycle.alert
                   ? "месячных нет больше 3 месяцев — бережнее с объёмом, предложите показаться врачу"
-                  : data.cycle.avg_length
-                    ? `в среднем ${data.cycle.avg_length} дней`
-                    : "мало отметок для средней длины"}
+                  : data.cycle.day ? null : "Пока нет отметок"}
               </span>
             </div>
             {data.cycle.alert ? (

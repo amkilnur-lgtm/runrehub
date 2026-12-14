@@ -3,8 +3,7 @@ import { z } from "zod";
 
 import { removeAvatarFile, saveAvatarFromDataUrl } from "../lib/avatar-storage.js";
 import { pool } from "../lib/db.js";
-import { labFileUrl } from "../lib/lab-files.js";
-import { deleteAllLabFiles, deleteLabFile, MAX_LAB_BYTES, readLabFile, saveLabFile } from "../lib/lab-files.js";
+import { labFileUrl, flushLabDeletions, deleteLabFile, MAX_LAB_BYTES, readLabFile, saveLabFile } from "../lib/lab-files.js";
 import { addLabEntry, cycleEndSchema, cyclePeriodSchema, cycleSettingsSchema, getHealth, healthSettingsSchema, labEntrySchema, supplementSchema } from "../lib/health.js";
 import { achievementSchema, getPublicProfile, publicProfileSchema, savePublicProfile } from "../lib/public-profile.js";
 import { clearAuthCookie, loadCurrentUser, requireAuth, setAuthCookie, verifyPassword } from "../lib/auth.js";
@@ -167,7 +166,7 @@ export async function authRoutes(app: FastifyInstance) {
   // ссылки на файлы анализов — подписанные, на 30 минут: открываются и во встроенном браузере Telegram
   const healthWithLinks = async (userId: number) => {
     const health = await getHealth(userId);
-    return { ...health, lab_files: health.lab_files.map((file) => ({ ...file, url: labFileUrl(app, file.id) })) };
+    return { ...health, lab_files: health.lab_files.map((file) => ({ ...file, url: labFileUrl(app, file.id, userId) })) };
   };
 
   app.get("/api/auth/health", { preHandler: requireAuth }, async (request) => healthWithLinks(request.user.id));
@@ -176,15 +175,25 @@ export async function authRoutes(app: FastifyInstance) {
     const body = healthSettingsSchema.parse(request.body);
     if (body.consent === true) await pool.query(`update users set health_consent_at = coalesce(health_consent_at, now()) where id = $1`, [request.user.id]);
     if (body.consent === false) {
-      // отзыв согласия — удаляем всё о здоровье
-      await pool.query(`delete from lab_results where user_id = $1`, [request.user.id]);
-      await deleteAllLabFiles(request.user.id);
-      await pool.query(`delete from supplements where user_id = $1`, [request.user.id]);
-      await pool.query(`delete from cycle_periods where user_id = $1`, [request.user.id]);
-      await pool.query(`update users set cycle_enabled = false, cycle_share_coach = false where id = $1`, [request.user.id]);
-      await pool.query(`update users set health_consent_at = null where id = $1`, [request.user.id]);
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query(`update users set health_consent_at = null, health_share_coach = false,
+          cycle_enabled = false, cycle_share_coach = false, cycle_hormonal = false where id = $1`, [request.user.id]);
+        for (const table of ["lab_results", "lab_files", "supplements", "cycle_periods"]) {
+          await client.query(`delete from ${table} where user_id = $1`, [request.user.id]);
+        }
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        client.release();
+      }
+      await flushLabDeletions();
+      return healthWithLinks(request.user.id);
     }
-    if (body.share_coach !== undefined) await pool.query(`update users set health_share_coach = $2 where id = $1`, [request.user.id, body.share_coach]);
+    if (body.share_coach !== undefined) await pool.query(`update users set health_share_coach = $2 where id = $1 and health_consent_at is not null`, [request.user.id, body.share_coach]);
     return healthWithLinks(request.user.id);
   });
 
@@ -229,14 +238,14 @@ export async function authRoutes(app: FastifyInstance) {
   });
 
   app.get("/api/lab-file", async (request, reply) => {
-    let payload: { kind?: string; fileId?: number };
+    let payload: { kind?: string; fileId?: number; viewerId?: number };
     try {
       payload = app.jwt.verify(String((request.query as { t?: unknown }).t ?? ""));
     } catch {
       return reply.code(404).send({ message: "Ссылка устарела — откройте файл ещё раз из профиля" });
     }
-    if (payload.kind !== "lab" || !Number.isSafeInteger(payload.fileId)) return reply.code(404).send({ message: "Ссылка устарела" });
-    const file = await readLabFile(payload.fileId!);
+    if (payload.kind !== "lab" || !Number.isSafeInteger(payload.fileId) || !Number.isSafeInteger(payload.viewerId)) return reply.code(404).send({ message: "Ссылка устарела" });
+    const file = await readLabFile(payload.fileId!, payload.viewerId!);
     if (!file) return reply.code(404).send({ message: "Файл не найден" });
     return reply
       .header("Content-Type", file.mime)
@@ -249,9 +258,13 @@ export async function authRoutes(app: FastifyInstance) {
   app.put("/api/auth/health/cycle/settings", { preHandler: requireAuth }, async (request, reply) => {
     if (!(await requireConsent(request.user.id))) return reply.code(403).send({ message: "Сначала подтвердите согласие" });
     const body = cycleSettingsSchema.parse(request.body);
-    if (body.enabled !== undefined) await pool.query(`update users set cycle_enabled = $2 where id = $1`, [request.user.id, body.enabled]);
-    if (body.share_coach !== undefined) await pool.query(`update users set cycle_share_coach = $2 where id = $1`, [request.user.id, body.share_coach]);
-    if (body.hormonal !== undefined) await pool.query(`update users set cycle_hormonal = $2 where id = $1`, [request.user.id, body.hormonal]);
+    const saved = await pool.query(
+      `update users set cycle_enabled = coalesce($2, cycle_enabled),
+        cycle_share_coach = coalesce($3, cycle_share_coach), cycle_hormonal = coalesce($4, cycle_hormonal)
+       where id = $1 and health_consent_at is not null`,
+      [request.user.id, body.enabled, body.share_coach, body.hormonal]
+    );
+    if (!saved.rowCount) return reply.code(403).send({ message: "Сначала подтвердите согласие" });
     return healthWithLinks(request.user.id);
   });
 
@@ -259,10 +272,13 @@ export async function authRoutes(app: FastifyInstance) {
     if (!(await requireConsent(request.user.id))) return reply.code(403).send({ message: "Сначала подтвердите согласие" });
     const body = cyclePeriodSchema.parse(request.body);
     if (body.started_on > new Date().toISOString().slice(0, 10)) return reply.code(400).send({ message: "Дата в будущем" });
-    await pool.query(
-      `insert into cycle_periods (user_id, started_on) values ($1, $2) on conflict (user_id, started_on) do nothing`,
+    const saved = await pool.query(
+      `insert into cycle_periods (user_id, started_on)
+       select id, $2 from users where id = $1 and health_consent_at is not null for update
+       on conflict (user_id, started_on) do nothing`,
       [request.user.id, body.started_on]
     );
+    if (!saved.rowCount && !(await requireConsent(request.user.id))) return reply.code(403).send({ message: "Сначала подтвердите согласие" });
     return healthWithLinks(request.user.id);
   });
 
@@ -284,7 +300,12 @@ export async function authRoutes(app: FastifyInstance) {
   app.post("/api/auth/health/supplements", { preHandler: requireAuth }, async (request, reply) => {
     if (!(await requireConsent(request.user.id))) return reply.code(403).send({ message: "Сначала подтвердите согласие" });
     const body = supplementSchema.parse(request.body);
-    await pool.query(`insert into supplements (user_id, name, dose) values ($1, $2, $3)`, [request.user.id, body.name, body.dose]);
+    const saved = await pool.query(
+      `insert into supplements (user_id, name, dose)
+       select id, $2, $3 from users where id = $1 and health_consent_at is not null for update`,
+      [request.user.id, body.name, body.dose]
+    );
+    if (!saved.rowCount) return reply.code(403).send({ message: "Сначала подтвердите согласие" });
     return healthWithLinks(request.user.id);
   });
 

@@ -1,3 +1,4 @@
+import type { ZonePercentages } from "./zone-shares.js";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 
@@ -55,7 +56,7 @@ const COLOR = {
   label: "#aeaeb2",
   icon: "#8a8f98",
   accent: "#e5463a",
-  zones: ["#5b8def", "#34c77b", "#f5b440", "#e5463a"]
+  zones: ["#5b8def", "#34c77b", "#f5b440", "#f08037", "#e5463a"]
 };
 
 type Node = { type: string; props: Record<string, unknown> };
@@ -298,20 +299,8 @@ function header(kicker: string, title: string, athleteName: string) {
   );
 }
 
-export type ZonePercentages = {
-  under130: number;
-  from130To150: number;
-  from150To162: number;
-  from162Plus: number;
-};
-
 function zonesBlock(zones: ZonePercentages) {
-  const items = [
-    { label: "до 130", value: zones.under130 },
-    { label: "130–150", value: zones.from130To150 },
-    { label: "150–162", value: zones.from150To162 },
-    { label: "162+", value: zones.from162Plus }
-  ];
+  const items = zones.map(({ label, percent }) => ({ label, value: percent }));
   // ширины полосы нормируем к 100%: при сумме больше 100 сегменты вылезают за
   // полосу, и resvg падает с паникой, которая роняет весь процесс Node
   const zoneTotal = Math.max(
@@ -320,9 +309,7 @@ function zonesBlock(zones: ZonePercentages) {
   );
   // в легенде только зоны, где было время: три «0%» места занимают, а не сообщают
   const legend = items.map((item, index) => ({ item, index })).filter(({ item }) => item.value > 0);
-  // все четыре зоны влезают в строку только помельче
-  const labelSize = legend.length === 4 ? 26 : 30;
-  const valueSize = legend.length === 4 ? 32 : 38;
+  const stacked = legend.length >= 4;
   return h(
     "div",
     {
@@ -352,20 +339,18 @@ function zonesBlock(zones: ZonePercentages) {
     ),
     h(
       "div",
-      { style: { justifyContent: legend.length === 4 ? "space-between" : "flex-start", gap: legend.length === 4 ? 0 : 56, marginTop: 16 } },
+      { style: { justifyContent: stacked ? "space-between" : "flex-start", gap: stacked ? 0 : 56, marginTop: 16 } },
       ...legend.map(({ item, index }) =>
         h(
           "div",
-          { style: { alignItems: "center" } },
-          h("div", {
-            style: { width: 12, height: 12, borderRadius: 6, backgroundColor: COLOR.zones[index], marginRight: 10 }
-          }),
+          { style: { flexDirection: stacked ? "column" : "row", alignItems: "center", gap: stacked ? 4 : 10 } },
           h(
             "div",
-            { style: { fontFamily: TEXT_FONT, fontWeight: 500, fontSize: labelSize, color: COLOR.label, marginRight: 10 } },
+            { style: { alignItems: "center", gap: 8, fontFamily: TEXT_FONT, fontWeight: 500, fontSize: stacked ? 26 : 30, color: COLOR.label } },
+            h("div", { style: { width: 12, height: 12, borderRadius: 6, backgroundColor: COLOR.zones[index] } }),
             item.label
           ),
-          h("div", { style: { fontFamily: DISPLAY_FONT, fontSize: valueSize, color: COLOR.text } }, `${item.value}%`)
+          h("div", { style: { fontFamily: DISPLAY_FONT, fontSize: stacked ? 32 : 38, color: COLOR.text } }, `${item.value}%`)
         )
       )
     )
@@ -633,7 +618,7 @@ function formatHeartRate(value: number | null) {
 }
 
 function hasZones(zones: ZonePercentages | null): zones is ZonePercentages {
-  return Boolean(zones) && zones!.under130 + zones!.from130To150 + zones!.from150To162 + zones!.from162Plus > 0;
+  return zones?.some(zone => zone.percent > 0) ?? false;
 }
 
 // Калорий у старых тренировок нет (Strava-архив) — тогда показываем набор высоты
@@ -820,9 +805,7 @@ async function storyMap(points: Array<[number, number]>) {
 
 // Без трека: крупная «полоса пульса» по зонам вместо карты
 function storyZonesArt(zones: ZonePercentages | null) {
-  const values = zones
-    ? [zones.under130, zones.from130To150, zones.from150To162, zones.from162Plus]
-    : [0, 0, 0, 0];
+  const values = zones?.map(zone => zone.percent) ?? [];
   const total = Math.max(1, values.reduce((sum, value) => sum + Math.max(0, value), 0));
   const columns = 24;
   // раскладываем 24 вертикальные полосы пропорционально времени в зонах
@@ -861,7 +844,7 @@ function storyZonesArt(zones: ZonePercentages | null) {
           h(
             "div",
             { style: { gap: 28, fontSize: 26, color: COLOR.label } },
-            ...["до 130", "130–150", "150–162", "162+"].map((label, index) =>
+            ...zones.map(({ label }, index) =>
               h(
                 "div",
                 { style: { alignItems: "center", gap: 10 } },

@@ -1,3 +1,4 @@
+import { averageHeartrateSql } from "./workout-fields.js";
 import { pool } from "./db.js";
 
 const WEEKS = 12;
@@ -81,7 +82,7 @@ async function getAerobicPace(userId: number, hrRange: { low: number; high: numb
       left join workout_analysis wa on wa.workout_id = w.id
       where w.user_id = $1
         and w.start_date >= date_trunc('month', now()) - make_interval(months => $2::int - 1)
-        and coalesce(wc.corrected_average_heartrate, w.average_heartrate) between $3 and $4
+        and ${averageHeartrateSql} between $3 and $4
         and coalesce(wc.corrected_distance_meters, w.distance_meters) >= 3000
         and coalesce(wc.corrected_average_speed, w.average_speed) > 0
         -- сбой GPS не должен утаскивать тренд: без исправленной скорости

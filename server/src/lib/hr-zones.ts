@@ -1,3 +1,5 @@
+import { zoneSeconds5 } from "./zone-shares.js";
+export { zoneIndex, zoneSeconds5 } from "./zone-shares.js";
 import { pool } from "./db.js";
 import { decryptToken } from "./strava.js";
 
@@ -23,27 +25,8 @@ function boundsFromLthr(lthr: number): [number, number, number, number] {
   return FRIEL_FRACTIONS.map((f) => Math.round(f * lthr) - 1) as [number, number, number, number];
 }
 
-export function zoneIndex(bpm: number, bounds: number[]) {
-  let index = 0;
-  while (index < 4 && bpm > bounds[index]!) index += 1;
-  return index;
-}
-
 export function zoneKey(zones: AthleteZones) {
   return zones.bounds.join(",");
-}
-
-// время в 5 зонах по потокам пульса и времени; длинные дыры (паузы записи) не считаем
-export function zoneSeconds5(heartrate: number[], time: number[], bounds: number[]) {
-  const seconds = [0, 0, 0, 0, 0];
-  const size = Math.min(heartrate.length, time.length);
-  for (let i = 1; i < size; i += 1) {
-    const dt = Number(time[i]) - Number(time[i - 1]);
-    const bpm = Number(heartrate[i]);
-    if (!(dt > 0 && dt <= 30) || !(bpm >= 60 && bpm <= 230)) continue;
-    seconds[zoneIndex(bpm, bounds)] += dt;
-  }
-  return seconds.map(Math.round);
 }
 
 // Порядок: тренер → intervals.icu (если пробежки с ним согласны) → оценка по истории → клубный порог.
@@ -123,15 +106,20 @@ export async function refreshIntervalsHrZones(force = false) {
 
 // Время в 5 личных зонах по каждой пробежке. Считается один раз и хранится в workout_hr_zones
 // вместе с границами (zone_key) — если порог спортсмена сменился, пробежка пересчитывается.
-export async function getWorkoutZoneSeconds(workoutIds: number[]) {
+export async function getWorkoutZoneSeconds(workoutIds: number[], personal?: Map<number, AthleteZones>) {
   const result = new Map<number, number[]>();
   if (!workoutIds.length) return result;
   const owners = await pool.query(
     `select w.id, w.user_id, z.zone_key, z.z1_seconds, z.z2_seconds, z.z3_seconds, z.z4_seconds, z.z5_seconds
-     from workouts w left join workout_hr_zones z on z.workout_id = w.id where w.id = any($1::int[])`,
+     from workouts w
+     left join workout_streams s on s.workout_id = w.id
+     left join workout_corrections wc on wc.workout_id = w.id
+     left join workout_hr_zones z on z.workout_id = w.id
+       and z.computed_at >= coalesce(greatest(s.fetched_at, wc.updated_at), '-infinity'::timestamptz)
+     where w.id = any($1::int[])`,
     [workoutIds]
   );
-  const zones = await getAthleteZones([...new Set(owners.rows.map((row) => Number(row.user_id)))]);
+  const zones = personal ?? await getAthleteZones([...new Set(owners.rows.map((row) => Number(row.user_id)))]);
   const stale: Array<{ id: number; bounds: number[]; key: string }> = [];
   for (const row of owners.rows) {
     const athlete = zones.get(Number(row.user_id));
@@ -146,7 +134,11 @@ export async function getWorkoutZoneSeconds(workoutIds: number[]) {
   for (let i = 0; i < stale.length; i += 50) {
     const chunk = stale.slice(i, i + 50);
     const streams = await pool.query(
-      `select workout_id, heartrate_stream, time_stream from workout_streams where workout_id = any($1::int[])`,
+      `select s.workout_id,
+              coalesce(wc.corrected_streams->'heartrate', s.heartrate_stream) as heartrate_stream,
+              coalesce(wc.corrected_streams->'time', s.time_stream) as time_stream
+         from workout_streams s left join workout_corrections wc using (workout_id)
+        where s.workout_id = any($1::int[])`,
       [chunk.map((item) => item.id)]
     );
     const byId = new Map(streams.rows.map((row) => [Number(row.workout_id), row]));

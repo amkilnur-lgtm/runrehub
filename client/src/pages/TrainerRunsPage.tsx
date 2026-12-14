@@ -2,7 +2,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 
 import { UserAvatar } from "../components/UserAvatar";
 import { useApi } from "../hooks/useApi";
-import { formatDuration, formatKm, formatPace } from "../lib";
+import { clubDay, formatDuration, formatKm, formatPace } from "../lib";
 import { intensityPercent } from "../lib-hrzones";
 
 // Пробежки за период — сюда ведёт тап по клетке (один спортсмен) или по шапке колонки (весь клуб)
@@ -28,15 +28,16 @@ function periodLabel(from: Date, to: Date) {
   const days = Math.round((to.getTime() - from.getTime()) / 86_400_000);
   if (days <= 1) return `${WEEKDAYS[from.getDay()]}, ${from.getDate()} ${MONTHS_GEN[from.getMonth()]}`;
   if (days >= 28 && from.getDate() === 1) return `${MONTH_NAMES[from.getMonth()]} ${from.getFullYear()}`;
-  const last = new Date(to.getTime() - 86_400_000);
+  const last = new Date(to);
+  last.setDate(last.getDate() - 1);
   return from.getMonth() === last.getMonth()
     ? `${from.getDate()}–${last.getDate()} ${MONTHS_GEN[last.getMonth()]}`
     : `${from.getDate()} ${MONTHS_GEN[from.getMonth()]} – ${last.getDate()} ${MONTHS_GEN[last.getMonth()]}`;
 }
 
 function dayTime(value: string) {
-  const date = new Date(value);
-  const time = date.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  const date = clubDay(value);
+  const time = new Date(value).toLocaleTimeString("ru-RU", { timeZone: "Asia/Yekaterinburg", hour: "2-digit", minute: "2-digit" });
   return `${date.getDate()} ${MONTHS_GEN[date.getMonth()]} · ${time}`;
 }
 
@@ -62,6 +63,7 @@ export function TrainerRunsPage() {
     { m: 0, s: 0, e: 0, z: [0, 0, 0, 0, 0] }
   );
   const intensity = intensityPercent(total.z);
+  const measured = runs.filter((run) => run.zone_seconds?.some((seconds) => seconds > 0)).length;
 
   return (
     <div className="page runs-period">
@@ -70,7 +72,7 @@ export function TrainerRunsPage() {
       </button>
       <header className="rp-head">
         <h1>{athlete ? (name ?? "Пробежки") : "Пробежки клуба"}</h1>
-        <p>{from && to ? periodLabel(new Date(from), new Date(to)) : ""}</p>
+        <p>{from && to ? periodLabel(clubDay(from), clubDay(to)) : ""}</p>
       </header>
 
       {loading && !data ? (
@@ -98,6 +100,9 @@ export function TrainerRunsPage() {
                 <b>{intensity === null ? "—" : `${intensity}%`}</b>
               </div>
             </div>
+            {measured < runs.length ? (
+              <p className="ds-sub">Пульс для расчёта интенсивности есть у {measured} из {runs.length} пробежек.</p>
+            ) : null}
           </section>
           <section className="ds-block">
             <ul className="ds-list rp-list">

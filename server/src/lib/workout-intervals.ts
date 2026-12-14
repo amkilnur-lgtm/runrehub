@@ -357,6 +357,15 @@ export function detectWorkoutIntervals(
     .map((cluster) => cluster.sort((a, b) => a.index - b.index));
   const timedClaimed = new Set(acceptedTimed.flat().map((block) => block.index));
 
+  // Отдельный рывок 60 м в темпе соток не должен увеличивать число повторов.
+  // Сравниваем симметрично: кандидаты отсортированы по темпу, а не по времени.
+  const fitsDistance = (distance: number, typical: number) => {
+    if ([distance, typical].some(m => m >= 85 && m <= 115)) {
+      return Math.min(distance, typical) >= 0.8 * Math.max(distance, typical);
+    }
+    return distance >= typical * P.SET_DIST_LO && distance <= typical * P.SET_DIST_HI;
+  };
+
   // Остальное — серии и по темпу, и по длине: иначе 5×1200 и 10×200 сливаются в одну
   const clusters: Block[][] = [];
   for (const block of [...candidates]
@@ -368,8 +377,7 @@ export function detectWorkoutIntervals(
       return (
         Math.abs(block.pace - clusterPace) <=
           Math.max(P.SET_PACE_TOL_ABS, clusterPace * P.SET_PACE_TOL) &&
-        block.distance >= clusterDistance * P.SET_DIST_LO &&
-        block.distance <= clusterDistance * P.SET_DIST_HI
+        fitsDistance(block.distance, clusterDistance)
       );
     });
 
@@ -450,17 +458,24 @@ export function detectWorkoutIntervals(
           continue;
         }
 
-        if (
+        // Первый быстрый повтор перед подтверждёнными сотками. Расширяем
+        // допуск только при одинаковом шаге серии и выраженном отдыхе.
+        const recovery = allBlocks[block.index + 1];
+        const firstStride = cluster.length >= 3 && block.index === indexes[0] - 2 &&
+          steps.every((step) => step === 2) && clusterDistance >= 85 && clusterDistance <= 115 &&
+          Math.abs(block.distance - clusterDistance) <= clusterDistance * 0.1 &&
+          block.moving >= minRepSeconds && block.pace < clusterPace && block.pace >= clusterPace * 0.8 &&
+          recovery?.isValid && recovery.pace >= clusterPace * P.CONTRAST_RATIO &&
+          recovery.pace - clusterPace >= P.CONTRAST_ABS &&
+          !repeatSets.some((other) => other.includes(block));
+        if (!firstStride &&
           Math.abs(block.pace - clusterPace) >
           Math.max(P.SET_PACE_TOL_ABS, clusterPace * P.SET_PACE_TOL)
         ) {
           continue;
         }
 
-        if (
-          block.distance < clusterDistance * P.SET_DIST_LO ||
-          block.distance > clusterDistance * P.SET_DIST_HI
-        ) {
+        if (!fitsDistance(block.distance, clusterDistance)) {
           continue;
         }
 

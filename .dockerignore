@@ -1,0 +1,22 @@
+# The image only needs source, assets and locked workspace dependencies.
+**
+!package.json
+!package-lock.json
+!client/
+!client/package.json
+!client/tsconfig.json
+!client/index.html
+!client/vite.config.ts
+!client/src/
+!client/src/**
+!client/public/
+!client/public/**
+!server/
+!server/package.json
+!server/tsconfig.json
+!server/src/
+!server/src/**
+!server/assets/
+!server/assets/**
+!server/migrations/
+!server/migrations/**

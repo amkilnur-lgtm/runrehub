@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 
 import { prefetchApi, useApi } from "../hooks/useApi";
-import { formatKm } from "../lib";
+import { clubDay, formatKm } from "../lib";
 import { intensityPercent } from "../lib-hrzones";
 
 // Тепловая карта группы — по исследованию «Страница тренера и клуба»:
@@ -155,7 +155,7 @@ function title(metric: Metric, level: Level) {
 }
 
 function headerLabel(period: { start: string }, level: Level) {
-  const start = new Date(period.start);
+  const start = clubDay(period.start);
   if (level === "months") return MONTHS[start.getMonth()]!;
   if (level === "days")
     return `${DAYS[(start.getDay() + 6) % 7]} ${start.getDate()}`;
@@ -177,8 +177,16 @@ function useIsPhone() {
 }
 
 export function GroupHeatmap() {
-  const [level, setLevel] = useState<Level>("weeks");
-  const [metric, setMetric] = useState<Metric>("km");
+  const [params, setParams] = useSearchParams();
+  const period = params.get("period");
+  const value = params.get("metric");
+  const level: Level = period === "days" || period === "months" ? period : "weeks";
+  const metric: Metric = value === "int" || value === "ele" ? value : "km";
+  function select(key: string, value: string) {
+    const next = new URLSearchParams(params);
+    next.set(key, value);
+    setParams(next, { replace: true, preventScrollReset: true });
+  }
   const [showIdle, setShowIdle] = useState(false);
   const isPhone = useIsPhone();
   const navigate = useNavigate();
@@ -203,7 +211,7 @@ export function GroupHeatmap() {
     data && level === "weeks" ? Math.max(allPeriods.length - 5, 0) : 0;
   const periods = allPeriods.slice(firstVisible);
   // текущая колонка: сегодня в «Неделе», последняя — в «Месяце» и «Сезоне»
-  const todayIndex = (new Date().getDay() + 6) % 7;
+  const todayIndex = (clubDay().getDay() + 6) % 7;
   const viewLevel = data?.level ?? level;
   const current = viewLevel === "days" ? todayIndex : periods.length - 1;
 
@@ -232,7 +240,7 @@ export function GroupHeatmap() {
             key={item.value}
             type="button"
             aria-pressed={metric === item.value}
-            onClick={() => setMetric(item.value)}
+            onClick={() => select("metric", item.value)}
           >
             {item.label}
           </button>
@@ -250,7 +258,7 @@ export function GroupHeatmap() {
             key={value}
             type="button"
             aria-pressed={level === value}
-            onClick={() => setLevel(value)}
+            onClick={() => select("period", value)}
           >
             {label}
           </button>
@@ -267,7 +275,7 @@ export function GroupHeatmap() {
       </div>
       {metric === "int" ? (
         <p className="gh-note">
-          10% — весь бег в 1 зоне, 100% — весь в 5 зоне
+          Индекс по пульсу от 10% в зоне 1 до 100% в зоне 5. «?» — нет данных пульса, «—» — нет пробежек.
         </p>
       ) : null}
 
@@ -416,8 +424,8 @@ export function GroupHeatmap() {
         {level === "days"
           ? "Сегодня"
           : level === "months"
-            ? MONTH_NAMES[new Date().getMonth()]![0]!.toUpperCase() +
-              MONTH_NAMES[new Date().getMonth()]!.slice(1)
+            ? MONTH_NAMES[clubDay().getMonth()]![0]!.toUpperCase() +
+              MONTH_NAMES[clubDay().getMonth()]!.slice(1)
             : "Текущая неделя"}{" "}
         серым — ещё идёт. Клетка — пробежки за эти дни, дата сверху — весь клуб.
       </p>

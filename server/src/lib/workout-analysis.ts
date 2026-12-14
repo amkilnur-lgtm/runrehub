@@ -1,6 +1,9 @@
+import { averageHeartrateSql } from "./workout-fields.js";
 import { pool } from "./db.js";
 
-const ANALYSIS_VERSION = 2;
+// Версия 3 меняет только анализ исправленных записей.
+const BASE_ANALYSIS_VERSION = 2;
+const ANALYSIS_VERSION = 3;
 const MIN_DISTANCE_METERS = 3000;
 const MIN_MOVING_TIME_SECONDS = 12 * 60;
 const MIN_STREAM_POINTS = 60;
@@ -329,30 +332,42 @@ async function upsertAnalysis(workoutId: number, analysis: Awaited<ReturnType<ty
   );
 }
 
+// Два быстрых изменения одной записи не должны закончиться записью более старого расчёта.
+const pendingAnalyses = new Map<number, ReturnType<typeof runAnalysis>>();
+
 export async function analyzeWorkout(workoutId: number) {
+  const previous = pendingAnalyses.get(workoutId);
+  const next = previous
+    ? previous.catch(() => null).then(() => runAnalysis(workoutId))
+    : runAnalysis(workoutId);
+  pendingAnalyses.set(workoutId, next);
+  try {
+    return await next;
+  } finally {
+    if (pendingAnalyses.get(workoutId) === next) pendingAnalyses.delete(workoutId);
+  }
+}
+
+async function runAnalysis(workoutId: number) {
   const { rows } = await pool.query<WorkoutAnalysisInput>(
     `
       select
         w.id as workout_id,
         w.sport_type,
         w.user_id,
-        w.distance_meters,
-        w.moving_time_seconds,
-        w.elevation_gain,
-        w.average_heartrate,
+        coalesce(wc.corrected_distance_meters, w.distance_meters) as distance_meters,
+        coalesce(wc.corrected_moving_time_seconds, w.moving_time_seconds) as moving_time_seconds,
+        coalesce(wc.corrected_elevation_gain, w.elevation_gain) as elevation_gain,
+        ${averageHeartrateSql} as average_heartrate,
         w.created_at as workout_created_at,
         wc.kind as correction_kind,
         wc.updated_at as correction_updated_at,
         ws.fetched_at as streams_fetched_at,
-        ws.distance_stream,
-        ws.time_stream,
-        ws.heartrate_stream
+        coalesce(wc.corrected_streams->'distance', ws.distance_stream) as distance_stream,
+        coalesce(wc.corrected_streams->'time', ws.time_stream) as time_stream,
+        coalesce(wc.corrected_streams->'heartrate', ws.heartrate_stream) as heartrate_stream
       from workouts w
-      left join lateral (
-        select max(updated_at) as updated_at, min(kind) as kind
-        from workout_corrections
-        where workout_id = w.id
-      ) wc on true
+      left join workout_corrections wc on wc.workout_id = w.id
       left join workout_streams ws on ws.workout_id = w.id
       where w.id = $1
     `,
@@ -373,22 +388,19 @@ export async function analyzeWorkout(workoutId: number) {
   };
 }
 
-export async function analyzeStaleWorkouts(limit = 50) {
+export async function analyzeStaleWorkouts(limit: number | null = 50, correctedOnly = false) {
   const { rows } = await pool.query<{ id: number }>(
     `
       select w.id
       from workouts w
-      left join lateral (
-        select max(updated_at) as updated_at
-        from workout_corrections
-        where workout_id = w.id
-      ) wc on true
+      left join workout_corrections wc on wc.workout_id = w.id
       left join workout_streams ws on ws.workout_id = w.id
       left join workout_analysis wa on wa.workout_id = w.id
       where w.sport_type = 'Run'
+        and (not $4::boolean or wc.workout_id is not null)
         and (
           wa.workout_id is null
-          or wa.analysis_version < $2
+          or wa.analysis_version < case when wc.workout_id is null then $2::int else $3::int end
           -- date_trunc: JS Date хранит миллисекунды, поэтому записанный
           -- source_updated_at всегда «старее» микросекундного оригинала
           or wa.source_updated_at < date_trunc('milliseconds', greatest(
@@ -400,7 +412,7 @@ export async function analyzeStaleWorkouts(limit = 50) {
       order by w.start_date desc
       limit $1
     `,
-    [limit, ANALYSIS_VERSION]
+    [limit, BASE_ANALYSIS_VERSION, ANALYSIS_VERSION, correctedOnly]
   );
 
   let analyzed = 0;

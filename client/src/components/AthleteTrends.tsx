@@ -420,10 +420,10 @@ export function AthleteTrends({ athleteId, trendsEndpoint, volumeOnly = false }:
 
   return (
     <section className="panel trends-section">
-      <div className="panel-head">
-        <h2 className="panel-title">{volumeOnly ? "Километраж по неделям" : "Динамика"}</h2>
-        <span className="panel-hint">{volumeOnly ? "последние 12 недель" : "последние 12 недель и 6 месяцев"}</span>
-      </div>
+      {!volumeOnly && <div className="panel-head">
+        <h2 className="panel-title">Динамика</h2>
+        <span className="panel-hint">последние 12 недель и 6 месяцев</span>
+      </div>}
       {volumeOnly ? (
         <div className="trends-single">
           <WeeklyDistanceChart weekly={data.weekly} />

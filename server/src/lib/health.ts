@@ -68,15 +68,15 @@ export async function getHealth(userId: number) {
 }
 
 export async function addLabEntry(userId: number, body: z.infer<typeof labEntrySchema>) {
-  for (const item of body.values) {
-    await pool.query(`insert into lab_results (user_id, taken_on, marker, value, unit) values ($1, $2, $3, $4, $5)`, [
-      userId,
-      body.taken_on,
-      item.marker,
-      item.value,
-      item.unit
-    ]);
-  }
+  // Один анализ записывается целиком. Блокировка согласуется с отзывом согласия.
+  const result = await pool.query(
+    `insert into lab_results (user_id, taken_on, marker, value, unit)
+     select u.id, $2, v.marker, v.value, v.unit
+       from users u cross join jsonb_to_recordset($3::jsonb) v(marker text, value numeric, unit text)
+      where u.id = $1 and u.health_consent_at is not null for update of u`,
+    [userId, body.taken_on, JSON.stringify(body.values)]
+  );
+  if (!result.rowCount) throw Object.assign(new Error("Сначала подтвердите согласие"), { statusCode: 403 });
 }
 
 // ---- Цикл ----

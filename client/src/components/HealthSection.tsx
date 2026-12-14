@@ -211,7 +211,7 @@ export function HealthSection() {
       <div>
         <div className="ds-grp">
           <span>Здоровье</span>
-          <span>вы и тренер</span>
+          <span>доступ не открыт</span>
         </div>
         <section className="ds-block ds-pad hl-consent">
           <b>Анализы и витамины</b>
@@ -248,7 +248,7 @@ export function HealthSection() {
     <div className="hl">
       <div className="ds-grp">
         <span>Здоровье</span>
-        <span>{current.share_coach ? "вы и тренер" : "только вы"}</span>
+        <span>{current.share_coach ? "анализы и добавки видны тренеру" : current.cycle.enabled && current.cycle.share_coach ? "тренеру виден только цикл" : "только вы"}</span>
       </div>
 
       <div className="ds-list">

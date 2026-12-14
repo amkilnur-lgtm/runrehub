@@ -20,7 +20,9 @@ import { handleTelegramUpdate } from "./lib/telegram-commands.js";
 import { registerTelegramCommands, registerTelegramWebhook, telegramWebhookSecret } from "./lib/telegram.js";
 import { trainerRoutes } from "./routes/trainer.js";
 import { config } from "./config.js";
+import { flushLabDeletions } from "./lib/lab-files.js";
 import { ensureSchema, pool } from "./lib/db.js";
+import { analyzeStaleWorkouts } from "./lib/workout-analysis.js";
 import { addStravaEvent } from "./lib/strava-events.js";
 import { getAvatarUploadsRoot } from "./lib/avatar-storage.js";
 import { requestRateLimitOptions } from "./lib/request-rate-limit.js";
@@ -105,6 +107,13 @@ app.setErrorHandler((error: any, request, reply) => {
 });
 
 await ensureSchema();
+// При обновлении пересчитать только исправленные пробежки со старой нагрузкой.
+void analyzeStaleWorkouts(null, true).catch((error) =>
+  app.log.error({ err: error }, "corrected workout analysis failed")
+);
+const cleanupLabs = () => flushLabDeletions().catch((error) => app.log.error(error, "lab cleanup failed"));
+void cleanupLabs();
+setInterval(cleanupLabs, 5 * 60_000).unref();
 
 // файлы анализов приходят телом запроса как есть (фото или PDF)
 app.addContentTypeParser(

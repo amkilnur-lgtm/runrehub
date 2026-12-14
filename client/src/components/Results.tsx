@@ -3,7 +3,7 @@ import { FormEvent, useEffect, useRef, useState } from "react";
 
 import { api } from "../api";
 import { useApi } from "../hooks/useApi";
-import { formatKm, pluralRu } from "../lib";
+import { clubDay, formatKm, pluralRu } from "../lib";
 import { useToast } from "./ToastProvider";
 
 export type RaceResult = {
@@ -96,8 +96,7 @@ function dateParts(iso: string) {
 function daysUntil(iso: string) {
   const [year, month, day] = iso.split("-").map(Number);
   const target = new Date(year!, month! - 1, day!);
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
+  const today = clubDay();
   return Math.round((target.getTime() - today.getTime()) / 86_400_000);
 }
 
@@ -183,6 +182,7 @@ export function ResultsPanel({
   const upcoming = data.results
     .filter((result) => result.status === "planned" && daysUntil(result.race_date) >= 0)
     .sort((a, b) => a.race_date.localeCompare(b.race_date));
+  const overdue = data.results.filter((result) => result.status === "planned" && daysUntil(result.race_date) < 0);
   const finished = data.results.filter((result) => result.status === "finished");
   const latestRecordId = finished.find((result) => result.is_record)?.id;
   // сезоны — календарные годы, новый сверху; раскрыт текущий, прошлые — по нажатию
@@ -254,6 +254,23 @@ export function ResultsPanel({
                 </button>
               );
             })}
+          </div>
+        </div>
+      ) : null}
+
+      {canEdit && overdue.length > 0 ? (
+        <div>
+          <div className="ds-grp"><span>Ждут результата</span></div>
+          <div className="ds-list">
+            {overdue.map((result) => (
+              <button key={result.id} className="ds-li" {...editProps(result)}>
+                <div className="ds-m">
+                  <b>{result.name}</b>
+                  <span>{longDate(result.race_date)} · {distanceLabel(result.distance_meters)}</span>
+                </div>
+                <span className="ds-link">Изменить</span>
+              </button>
+            ))}
           </div>
         </div>
       ) : null}
@@ -407,7 +424,7 @@ export function ResultForm({ athleteId, result, draft, onClose, onSaved }: Resul
         method: result ? "PUT" : "POST",
         body: JSON.stringify(body)
       });
-      showToast("success", status === "planned" ? "Старт добавлен в план" : "Результат сохранён");
+      showToast("success", status === "planned" ? (result ? "План обновлён" : "Старт добавлен в план") : "Результат сохранён");
       onSaved();
     } catch (error) {
       setFormError(error instanceof Error ? error.message : "Не удалось сохранить");
@@ -549,7 +566,7 @@ export function ResultForm({ athleteId, result, draft, onClose, onSaved }: Resul
 
         <div className="sheet-actions">
           <button type="submit" className="primary-button" disabled={busy}>
-            {busy ? "Сохраняем…" : status === "planned" ? "Добавить в план" : "Сохранить результат"}
+            {busy ? "Сохраняем…" : result ? "Сохранить изменения" : status === "planned" ? "Добавить в план" : "Сохранить результат"}
           </button>
           {result ? (
             <button type="button" className="danger-link" disabled={busy} onClick={() => void remove()}>

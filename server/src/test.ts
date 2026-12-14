@@ -1,3 +1,4 @@
+import { zoneShares, workoutZoneShares } from "./lib/zone-shares.js";
 import assert from "node:assert/strict";
 import { mock } from "node:test";
 import cookie from "@fastify/cookie";
@@ -28,6 +29,7 @@ const telegramCommandsModule = await import("./lib/telegram-commands.js");
 const { config } = await import("./config.js");
 const telegramNotificationsModule = await import("./lib/telegram-notifications.js");
 const telegramAuthModule = await import("./lib/telegram-auth.js");
+const { reviewStartDate } = await import("./lib/review-queue.js");
 const weeklyVolumeModule = await import("./lib/weekly-volume.js");
 const raceResultsModule = await import("./lib/race-results.js");
 const fitnessModule = await import("./lib/fitness.js");
@@ -54,6 +56,13 @@ async function runTest(name: string, fn: () => void | Promise<void>) {
     throw error;
   }
 }
+
+await runTest("Review includes today and two previous club dates across midnight, Monday and New Year", () => {
+  assert.equal(reviewStartDate(new Date("2026-12-13T18:59:59.999Z")), "2026-12-11");
+  assert.equal(reviewStartDate(new Date("2026-12-13T19:00:00Z")), "2026-12-12");
+  assert.equal(reviewStartDate(new Date("2026-12-31T19:00:00Z")), "2026-12-30");
+  assert.equal(reviewStartDate(new Date("2024-03-01T19:00:00Z")), "2024-02-29");
+});
 
 await runTest("workout reads have their own per-user budget and keep IP limits for anonymous requests and login", async () => {
   const app = Fastify();
@@ -292,6 +301,17 @@ await runTest("monthly telegram report month start switches after first day 09:0
   assert.equal(afterSend.toISOString(), "2026-03-31T19:00:00.000Z");
 });
 
+await runTest("personal zones use inclusive bounds, skip pauses and round to 100%", () => {
+  const bounds = [135, 145, 155, 165];
+  const hr = Array.from({ length: 32 }, (_, i) => [135, 145, 155, 165, 166][i % 5]);
+  const time = hr.map((_, i) => i * 2 + (i > 30 ? 90 : 0));
+  const result = workoutZoneShares(hr, time, bounds);
+  assert.deepEqual(result?.map(z => z.percent), [20, 20, 20, 20, 20]);
+  assert.deepEqual(result?.map(z => z.label), ["до 135", "136–145", "146–155", "156–165", "166+"]);
+  assert.equal(zoneShares([1, 2, 0, 3, 0], bounds), null);
+  assert.equal(zoneShares([31, 31, 31, 0, 0], bounds)?.reduce((n, z) => n + z.percent, 0), 100);
+});
+
 await runTest("weekly telegram report formatter accepts Date weekStart", () => {
   const message = telegramModule.formatTelegramWeeklyReportMessage({
     athleteName: "Тестовый спортсмен",
@@ -302,12 +322,7 @@ await runTest("weekly telegram report formatter accepts Date weekStart", () => {
     averageSpeed: 3.1255555556,
     averageHeartrate: 149.4,
     workoutCount: 4,
-    zonePercentages: {
-      under130: 18,
-      from130To150: 46,
-      from150To162: 28,
-      from162Plus: 8
-    }
+    zonePercentages: zoneShares([60, 120, 100, 80, 40], [144, 152, 161, 169])
   });
 
   assert.match(message, /31 марта|30 марта/);
@@ -331,12 +346,7 @@ await runTest("monthly telegram report formatter accepts Date monthStart", () =>
     averageSpeed: 3.3333333333,
     averageHeartrate: 142.2,
     workoutCount: 12,
-    zonePercentages: {
-      under130: 30,
-      from130To150: 45,
-      from150To162: 20,
-      from162Plus: 5
-    }
+    zonePercentages: zoneShares([60, 120, 100, 80, 40], [144, 152, 161, 169])
   });
 
   assert.match(message, /Test athlete/);
@@ -660,6 +670,19 @@ await runTest("a final stride confirms the series even when the first one was fa
     { ...laps.at(-1)!, distance_meters: 35, elapsed_time_seconds: 7 }], workout), null);
 });
 
+await runTest("strides include a faster first 100 m but exclude a short surge and implausible outlier", () => {
+  const detect = (meters: number, seconds: number) => {
+    const rows = [[1000,330],[1000,330],[1000,320],[meters,seconds],[120,70],[100,21],[120,70],[100,21],[120,70],[100,20]];
+    const laps = rows.map(([m, sec], i) => ({
+      id: i + 1, distance_meters: m, elapsed_time_seconds: sec, average_speed: m / sec, average_heartrate: null
+    }));
+    return intervalsDetectorModule.detectWorkoutIntervals(laps, { average_speed: 2.96 })?.work_lap_ids;
+  };
+  assert.deepEqual(detect(100, 17), [4, 6, 8, 10]);
+  assert.deepEqual(detect(60, 12), [6, 8, 10]);
+  assert.deepEqual(detect(100, 14), [6, 8, 10]);
+});
+
 await runTest("intervals stream parser fills null holes instead of dropping the stream", () => {
   // Suunto: первые секунды до захвата спутников + пауза внутри записи приходят как null,
   // строгий парсер выбрасывал весь distance — тренировка оставалась без потока дистанции
@@ -892,7 +915,7 @@ await runTest("period card renders a PNG with the bundled fonts", async () => {
     totalCalories: null,
     totalElevationGain: 180,
     workoutCount: 2,
-    zonePercentages: { under130: 12, from130To150: 41, from150To162: 33, from162Plus: 14 }
+    zonePercentages: zoneShares([60, 120, 100, 80, 40], [144, 152, 161, 169])
   });
   assert.equal(png.subarray(0, 8).toString("hex"), PNG_SIGNATURE);
 });
@@ -1008,7 +1031,7 @@ await runTest("story card renders a 1080x1920 PNG with and without a route", asy
   const base = {
     title: "Темповый бег", athleteName: "Анна", dateLabel: "7 ноября",
     distanceMeters: 10234, movingTimeSeconds: 3021, averageSpeed: 3.39, averageHeartrate: 151, elevationGain: 34,
-    zonePercentages: { under130: 10, from130To150: 50, from150To162: 30, from162Plus: 10 }
+    zonePercentages: zoneShares([60, 120, 100, 80, 40], [144, 152, 161, 169])
   };
   const withRoute = await cardsModule.renderStoryCard({
     ...base,

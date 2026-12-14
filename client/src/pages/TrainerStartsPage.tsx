@@ -3,9 +3,9 @@ import { Link } from "react-router-dom";
 import { formatGoalTime, formatRaceTime } from "../components/Results";
 import { UserAvatar } from "../components/UserAvatar";
 import { useApi } from "../hooks/useApi";
-import { pluralRu } from "../lib";
+import { clubDay, pluralRu } from "../lib";
 
-// «Старты» тренера: старты группы по датам — эта неделя сверху, потом позже, потом прошедшие
+// «Старты» тренера: старты группы по датам — ближайшие 7 дней сверху, потом позже, потом прошедшие
 type Start = {
   id: number;
   user_id: number;
@@ -25,8 +25,7 @@ const WEEKDAYS = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
 function day(iso: string) {
   const [year, month, date] = iso.slice(0, 10).split("-").map(Number);
   const value = new Date(year!, month! - 1, date!);
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
+  const today = clubDay();
   return { value, daysLeft: Math.round((value.getTime() - today.getTime()) / 86_400_000), label: `${WEEKDAYS[value.getDay()]}, ${date} ${MONTHS[month! - 1]}` };
 }
 
@@ -95,7 +94,7 @@ export function TrainerStartsPage() {
         <p className="ds-sub">Старты группы. Старты и результаты добавляют сами спортсмены.</p>
       </div>
       {[
-        { title: "На этой неделе", rows: thisWeek },
+        { title: "Ближайшие 7 дней", rows: thisWeek },
         { title: "Позже", rows: later }
       ].map((group) =>
         group.rows.length ? (

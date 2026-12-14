@@ -1,3 +1,4 @@
+import type { ZonePercentages } from "./zone-shares.js";
 import crypto from "node:crypto";
 
 import { config } from "../config.js";
@@ -309,6 +310,10 @@ export function formatTelegramWorkoutCaption(input: { athleteName: string; worko
   return `<b>${escapeTelegramHtml(input.athleteName)}</b> · новая пробежка`;
 }
 
+function formatZoneLines(zones: ZonePercentages | null) {
+  return zones ? ["<b>Зоны пульса</b>", ...zones.map(z => `${z.label}: <b>${z.percent}%</b>`)] : [];
+}
+
 export function formatTelegramWeeklyReportMessage(input: {
   athleteName: string;
   weekStart: string | Date;
@@ -318,12 +323,7 @@ export function formatTelegramWeeklyReportMessage(input: {
   averageSpeed: number | null;
   averageHeartrate: number | null;
   workoutCount: number;
-  zonePercentages: {
-    under130: number;
-    from130To150: number;
-    from150To162: number;
-    from162Plus: number;
-  };
+  zonePercentages: ZonePercentages | null;
 }) {
   const athleteName = escapeTelegramHtml(input.athleteName);
   const weekStart = toDateOnlyString(input.weekStart);
@@ -348,11 +348,7 @@ export function formatTelegramWeeklyReportMessage(input: {
     `Средний темп: <b>${escapeTelegramHtml(formatPace(input.averageSpeed))}</b>`,
     `Средний пульс: <b>${escapeTelegramHtml(averageHeartRateText)}</b>`,
     "",
-    "<b>Зоны пульса</b>",
-    `До 130: <b>${input.zonePercentages.under130}%</b>`,
-    `130-150: <b>${input.zonePercentages.from130To150}%</b>`,
-    `150-162: <b>${input.zonePercentages.from150To162}%</b>`,
-    `162+: <b>${input.zonePercentages.from162Plus}%</b>`
+    ...formatZoneLines(input.zonePercentages)
   ].join("\n");
 }
 
@@ -365,12 +361,7 @@ export function formatTelegramMonthlyReportMessage(input: {
   averageSpeed: number | null;
   averageHeartrate: number | null;
   workoutCount: number;
-  zonePercentages: {
-    under130: number;
-    from130To150: number;
-    from150To162: number;
-    from162Plus: number;
-  };
+  zonePercentages: ZonePercentages | null;
 }) {
   const athleteName = escapeTelegramHtml(input.athleteName);
   const monthLabel = formatMonthUtcPlus5(input.monthStart);
@@ -390,11 +381,7 @@ export function formatTelegramMonthlyReportMessage(input: {
     `Средний темп: <b>${escapeTelegramHtml(formatPace(input.averageSpeed))}</b>`,
     `Средний пульс: <b>${escapeTelegramHtml(averageHeartRateText)}</b>`,
     "",
-    "<b>Зоны пульса</b>",
-    `До 130: <b>${input.zonePercentages.under130}%</b>`,
-    `130-150: <b>${input.zonePercentages.from130To150}%</b>`,
-    `150-162: <b>${input.zonePercentages.from150To162}%</b>`,
-    `162+: <b>${input.zonePercentages.from162Plus}%</b>`
+    ...formatZoneLines(input.zonePercentages)
   ].join("\n");
 }
 

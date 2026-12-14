@@ -1,3 +1,4 @@
+import { averageHeartrateSql } from "./workout-fields.js";
 import { pool } from "./db.js";
 import { buildNextCursor, type WorkoutCursor } from "./pagination.js";
 
@@ -199,7 +200,7 @@ export async function getAthleteOverview(athleteId: number, cursor: WorkoutCurso
             coalesce(wc.corrected_distance_meters, w.distance_meters) as distance_meters,
             coalesce(wc.corrected_moving_time_seconds, w.moving_time_seconds) as moving_time_seconds,
             coalesce(wc.corrected_average_speed, w.average_speed) as average_speed,
-            coalesce(wc.corrected_average_heartrate, w.average_heartrate) as average_heartrate
+            ${averageHeartrateSql} as average_heartrate
           from workouts w
           left join workout_corrections wc on wc.workout_id = w.id
           where w.user_id = $1
@@ -216,7 +217,7 @@ export async function getAthleteOverview(athleteId: number, cursor: WorkoutCurso
             coalesce(wc.corrected_distance_meters, w.distance_meters) as distance_meters,
             coalesce(wc.corrected_moving_time_seconds, w.moving_time_seconds) as moving_time_seconds,
             coalesce(wc.corrected_average_speed, w.average_speed) as average_speed,
-            coalesce(wc.corrected_average_heartrate, w.average_heartrate) as average_heartrate
+            ${averageHeartrateSql} as average_heartrate
           from workouts w
           left join workout_corrections wc on wc.workout_id = w.id
           where w.user_id = $1
@@ -430,7 +431,7 @@ async function queryFeed(viewerId: number, groupClause: string, cursor: WorkoutC
         coalesce(wc.corrected_moving_time_seconds, w.moving_time_seconds)::float8 as moving_time_seconds,
         coalesce(wc.corrected_elevation_gain, w.elevation_gain)::float8 as elevation_gain,
         coalesce(wc.corrected_average_speed, w.average_speed)::float8 as average_speed,
-        coalesce(wc.corrected_average_heartrate, w.average_heartrate)::float8 as average_heartrate,
+        ${averageHeartrateSql}::float8 as average_heartrate,
         (select count(*) from workout_likes wl where wl.workout_id = w.id)::int as like_count,
         exists(select 1 from workout_likes wl where wl.workout_id = w.id and wl.user_id = $1) as liked_by_me,
         (select count(*) from workout_comments cm where cm.workout_id = w.id and not cm.is_private)::int as comment_count
@@ -480,7 +481,10 @@ async function hydrateFeed(items: Array<Record<string, unknown>>) {
   if (ids.length) {
     const [streamsResult, likersResult] = await Promise.all([
       pool.query(
-        `select workout_id, latlng_stream from workout_streams where workout_id = any($1::int[])`,
+        `select s.workout_id, case when wc.corrected_streams is null then s.latlng_stream
+          else wc.corrected_streams->'latlng' end as latlng_stream
+          from workout_streams s left join workout_corrections wc using (workout_id)
+          where s.workout_id = any($1::int[])`,
         [ids]
       ),
       pool.query(

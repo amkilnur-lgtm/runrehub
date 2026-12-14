@@ -92,12 +92,15 @@ export async function paceZonesFor(workoutIds: number[], threshold: number) {
   if (!workoutIds.length) return [0, 0, 0, 0, 0];
   const stale = await pool.query(
     `
-      select w.id, s.distance_stream, s.time_stream
+      select w.id, coalesce(wc.corrected_streams->'distance', s.distance_stream) as distance_stream,
+             coalesce(wc.corrected_streams->'time', s.time_stream) as time_stream
       from unnest($1::int[]) ids(id)
       join workouts w on w.id = ids.id
       left join workout_pace_zones z on z.workout_id = w.id
       left join workout_streams s on s.workout_id = w.id
+      left join workout_corrections wc on wc.workout_id = w.id
       where z.workout_id is null or z.threshold_seconds <> $2
+         or z.computed_at < greatest(s.fetched_at, wc.updated_at)
     `,
     [workoutIds, threshold]
   );

@@ -1,3 +1,4 @@
+import { averageHeartrateSql } from "../lib/workout-fields.js";
 import { getAthleteZones } from "../lib/hr-zones.js";
 import { FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -82,19 +83,21 @@ async function getAthleteHighlights(userId: number) {
           coalesce(wc.corrected_distance_meters, w.distance_meters) as distance_meters,
           coalesce(wc.corrected_moving_time_seconds, w.moving_time_seconds) as moving_time_seconds,
           coalesce(wc.corrected_average_speed, w.average_speed) as average_speed,
-          coalesce(wc.corrected_average_heartrate, w.average_heartrate) as average_heartrate,
-          coalesce(
-            nullif(btrim(w.coach_comment), ''),
-            (select c.body from workout_comments c
-              where c.workout_id = w.id and c.author_id = u.coach_id
-              order by c.created_at desc limit 1)
-          ) as coach_note,
+          ${averageHeartrateSql} as average_heartrate,
+          coalesce(last_chat.body, nullif(btrim(w.coach_comment), '')) as coach_note,
+          last_chat.author_id = w.user_id as own_reply,
           coach.full_name as coach_name,
           coach.avatar_url as coach_avatar_url,
-          s.latlng_stream
+          case when wc.corrected_streams is null then s.latlng_stream
+               else wc.corrected_streams->'latlng' end as latlng_stream
         from workouts w
         join users u on u.id = w.user_id
         left join users coach on coach.id = u.coach_id
+        left join lateral (
+          select c.body, c.author_id from workout_comments c
+          where c.workout_id = w.id and c.is_private and c.author_id in (u.coach_id, w.user_id)
+          order by c.created_at desc, c.id desc limit 1
+        ) last_chat on true
         left join workout_corrections wc on wc.workout_id = w.id
         left join workout_streams s on s.workout_id = w.id
         where w.user_id = $1
@@ -178,6 +181,7 @@ async function getAthleteHighlights(userId: number) {
           average_speed: latest.average_speed === null ? null : Number(latest.average_speed),
           average_heartrate: latest.average_heartrate === null ? null : Number(latest.average_heartrate),
           route: downsampleRoute(latest.latlng_stream),
+          own_reply: Boolean(latest.own_reply),
           coach_note: latest.coach_note ?? null,
           coach_name: latest.coach_note ? latest.coach_name ?? null : null,
           coach_avatar_url: latest.coach_note ? latest.coach_avatar_url ?? null : null,
@@ -315,7 +319,7 @@ export async function athleteRoutes(app: FastifyInstance) {
                 coalesce(wc.corrected_moving_time_seconds, w.moving_time_seconds) as moving_time_seconds,
                 coalesce(wc.corrected_elevation_gain, w.elevation_gain) as elevation_gain,
                 coalesce(wc.corrected_average_speed, w.average_speed) as average_speed,
-                coalesce(wc.corrected_average_heartrate, w.average_heartrate) as average_heartrate,
+                ${averageHeartrateSql} as average_heartrate,
                 ${HAS_COACH_FEEDBACK_SQL} as has_feedback,
                 exists (select 1 from race_results r where r.workout_id = w.id and r.status = 'finished') as is_race
               from workouts w
@@ -342,7 +346,7 @@ export async function athleteRoutes(app: FastifyInstance) {
                 coalesce(wc.corrected_moving_time_seconds, w.moving_time_seconds) as moving_time_seconds,
                 coalesce(wc.corrected_elevation_gain, w.elevation_gain) as elevation_gain,
                 coalesce(wc.corrected_average_speed, w.average_speed) as average_speed,
-                coalesce(wc.corrected_average_heartrate, w.average_heartrate) as average_heartrate,
+                ${averageHeartrateSql} as average_heartrate,
                 ${HAS_COACH_FEEDBACK_SQL} as has_feedback,
                 exists (select 1 from race_results r where r.workout_id = w.id and r.status = 'finished') as is_race
               from workouts w
@@ -541,12 +545,12 @@ export async function athleteRoutes(app: FastifyInstance) {
     if (!(await isWorkoutInGroup(request.user.id, workoutId))) {
       return reply.code(404).send({ message: "Тренировка не найдена" });
     }
-    await pool.query(
+    const inserted = await pool.query(
       `insert into workout_likes (workout_id, user_id) values ($1, $2)
        on conflict (workout_id, user_id) do nothing`,
       [workoutId, request.user.id]
     );
-    return { ok: true, ...(await getWorkoutLikeState(workoutId, request.user.id)) };
+    return { ok: true, added: inserted.rowCount === 1, ...(await getWorkoutLikeState(workoutId, request.user.id)) };
   });
 
   app.delete("/api/athlete/workouts/:id/like", { preHandler: requireAuth }, async (request, reply) => {

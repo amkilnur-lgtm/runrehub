@@ -1,3 +1,4 @@
+import { averageHeartrateSql } from "./workout-fields.js";
 import { pool } from "./db.js";
 import { getAthleteResults } from "./race-results.js";
 import { getWeeklyVolume } from "./weekly-volume.js";
@@ -30,7 +31,7 @@ export async function getTeammateProfile(viewerId: number, athleteId: number) {
       `select w.id, w.name, w.start_date,
               coalesce(wc.corrected_distance_meters, w.distance_meters) as distance_meters,
               coalesce(wc.corrected_average_speed, w.average_speed) as average_speed,
-              coalesce(wc.corrected_average_heartrate, w.average_heartrate) as average_heartrate
+              ${averageHeartrateSql} as average_heartrate
        from workouts w left join workout_corrections wc on wc.workout_id = w.id
        where w.user_id = $1
        order by w.start_date desc, w.id desc limit $2`,
@@ -162,6 +163,10 @@ export async function getTeammateProfile(viewerId: number, athleteId: number) {
       average_speed: row.average_speed === null ? null : Number(row.average_speed),
       average_heartrate: row.average_heartrate === null ? null : Number(row.average_heartrate)
     })),
-    moment
+    moment: moment?.workoutId ? {
+      ...moment,
+      liked: (await pool.query("select 1 from workout_likes where user_id = $1 and workout_id = $2",
+        [viewerId, moment.workoutId])).rows.length > 0
+    } : moment
   };
 }

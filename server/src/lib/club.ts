@@ -28,14 +28,15 @@ export async function getClub(viewerId: number, coachId: number, viewerIsCoach: 
     `
       select u.id, u.full_name, u.avatar_url, u.role, u.created_at, u.telegram_username,
              u.birthday_day, u.birthday_month, u.birthday_hidden, u.recovering,
-             last.id as last_workout_id, last.start_date as last_run_at
+             last.id as last_workout_id, last.start_date as last_run_at,
+             exists(select 1 from workout_likes where workout_id = last.id and user_id = $2) as liked_last
       from users u
       left join lateral (
         select w.id, w.start_date from workouts w where w.user_id = u.id order by w.start_date desc, w.id desc limit 1
       ) last on true
       where u.id = $1 or (u.coach_id = $1 and u.role = 'athlete')
     `,
-    [coachId]
+    [coachId, viewerId]
   );
   const today = new Date();
   // состав (вариант А): км этой недели и 6 недель столбиками — без рейтинга, порядок по фамилии
@@ -59,6 +60,7 @@ export async function getClub(viewerId: number, coachId: number, viewerIsCoach: 
       is_me: Number(row.id) === viewerId,
       member_since: row.created_at,
       last_run_at: row.last_run_at ?? null,
+      liked_last: Boolean(row.liked_last),
       last_workout_id: row.last_workout_id ? Number(row.last_workout_id) : null,
       telegram_username: row.telegram_username ?? null,
       birthday,
@@ -118,7 +120,7 @@ export async function getClubEvents(viewerId: number, coachId: number) {
   const mates = club.athletes.filter((person) => !person.is_me);
   const events: { kind: "birthday" | "record" | "return"; athlete_id: number; full_name: string; avatar_url: string | null; text: string; sub: string; workout_id: number | null }[] = [];
   for (const person of club.today.filter((p) => !p.is_me && !p.is_coach)) {
-    events.push({ kind: "birthday", athlete_id: person.id, full_name: person.full_name, avatar_url: person.avatar_url, text: `Сегодня день рождения у ${person.full_name.split(" ")[0]}`, sub: "поздравить", workout_id: person.last_workout_id });
+    events.push({ kind: "birthday", athlete_id: person.id, full_name: person.full_name, avatar_url: person.avatar_url, text: `Сегодня день рождения у ${person.full_name.split(" ")[0]}`, sub: "", workout_id: person.last_workout_id });
   }
   if (!mates.length) return { events };
   const ids = mates.map((p) => p.id);
@@ -164,5 +166,11 @@ export async function getClubEvents(viewerId: number, coachId: number) {
     const weeks = Math.round(gap / 7);
     events.push({ kind: "return", athlete_id: person.id, full_name: person.full_name, avatar_url: person.avatar_url, text: `${person.full_name.split(" ")[0]} снова на пробежках`, sub: `первая пробежка за ${weeks} ${weeks === 1 ? "неделю" : weeks < 5 ? "недели" : "недель"}`, workout_id: Number(row.id) });
   }
-  return { events: events.slice(0, 3) };
+  const visible = events.slice(0, 3);
+  const { rows } = await pool.query(
+    "select workout_id from workout_likes where user_id = $1 and workout_id = any($2::int[])",
+    [viewerId, visible.map(event => event.workout_id).filter(Boolean)]
+  );
+  const liked = new Set(rows.map(row => Number(row.workout_id)));
+  return { events: visible.map(event => ({ ...event, liked_by_me: liked.has(Number(event.workout_id)) })) };
 }

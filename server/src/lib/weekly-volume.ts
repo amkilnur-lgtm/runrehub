@@ -88,10 +88,10 @@ export async function getWeekStreak(userId: number): Promise<number> {
   return countWeekStreak(rows.map((row) => Boolean(row.has_run)));
 }
 
-// Обратная связь тренера — это заметка тренера к тренировке или его комментарий в обсуждении
+// Обратная связь тренера — это заметка тренера к тренировке или его личное сообщение спортсмену
 export const HAS_COACH_FEEDBACK_SQL = `(
   nullif(btrim(w.coach_comment), '') is not null
-  or exists (select 1 from workout_comments c where c.workout_id = w.id and c.author_id = u.coach_id)
+  or exists (select 1 from workout_comments c where c.workout_id = w.id and c.author_id = u.coach_id and c.is_private)
 )`;
 
 // Разбор закрыт: есть обратная связь тренера или он нажал «Пропустить» (review_skips)

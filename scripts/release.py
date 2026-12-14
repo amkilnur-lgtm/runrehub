@@ -1,22 +1,39 @@
+"""Build and test exactly the Git revision that will be published."""
+from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tempfile
+import zipfile
 
 
-def run_command(command: list[str], step_label: str) -> int:
-    print(step_label)
-    result = subprocess.run(command)
-    return result.returncode
+def verify(revision: str) -> None:
+    npm = shutil.which("npm")
+    if not npm:
+        raise FileNotFoundError("npm")
+    # Не берём локальные .env, node_modules и незавершённые правки.
+    with tempfile.TemporaryDirectory(prefix="runrehab-release-") as directory:
+        archive = Path(directory) / "source.zip"
+        subprocess.run(["git", "archive", "--format=zip", "-o", str(archive), revision], check=True)
+        with zipfile.ZipFile(archive) as source:
+            source.extractall(directory)
+        for command in ([npm, "ci", "--workspaces"], [npm, "run", "build"], ["node", "server/dist/test.js"]):
+            subprocess.run(command, cwd=directory, check=True)
 
 
 def main() -> int:
     try:
-        push_exit_code = run_command(["git", "push"], "[1/2] Pushing current branch...")
-        if push_exit_code != 0:
-            print("Push failed. Deploy was skipped.", file=sys.stderr)
-            return push_exit_code
-
-        deploy_exit_code = run_command([sys.executable, "scripts/deploy.py"], "[2/2] Deploying after successful push...")
-        return deploy_exit_code
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        print(f"Checking {revision}", flush=True)
+        verify(revision)
+        if subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() != revision:
+            print("HEAD changed during verification. Release stopped.", file=sys.stderr)
+            return 1
+        subprocess.run(["git", "push"], check=True)
+        return subprocess.call([sys.executable, "scripts/deploy.py", "--revision", revision])
+    except subprocess.CalledProcessError as error:
+        print(f"Release stopped before deployment: {error}", file=sys.stderr)
+        return error.returncode
     except KeyboardInterrupt:
         print("\nRelease interrupted by user.", file=sys.stderr)
         return 130

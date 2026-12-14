@@ -54,19 +54,24 @@ export function CoachChat({
   const base = viewer === "trainer" ? "/api/trainer" : "/api/athlete";
   const [messages, setMessages] = useState<WorkoutCommentItem[] | null>(null);
   const [text, setText] = useState(initialText ?? "");
+  const pending = useRef(false);
   const [sending, setSending] = useState(false);
   const [picked, setPicked] = useState<number | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     let cancelled = false;
+    setFailed(false);
+    setMessages(null);
     api<{ comments: WorkoutCommentItem[] }>(`${base}/workouts/${workoutId}/comments?channel=${channel}`)
       .then((data) => !cancelled && setMessages(data.comments))
-      .catch(() => !cancelled && setMessages([]));
+      .catch(() => !cancelled && setFailed(true));
     return () => {
       cancelled = true;
     };
-  }, [base, workoutId]);
+  }, [base, workoutId, channel, attempt]);
 
   // поле растёт под текст, но не больше 5 строк
   useEffect(() => {
@@ -78,18 +83,21 @@ export function CoachChat({
 
   async function send() {
     const body = text.trim();
-    if (!body || sending) return;
+    if (!body || pending.current) return;
+    pending.current = true;
     setSending(true);
     try {
       const res = await api<{ ok: true; comments: WorkoutCommentItem[] }>(`${base}/workouts/${workoutId}/comments`, {
         method: "POST",
         body: JSON.stringify({ body, channel })
       });
+      setFailed(false);
       setMessages(res.comments);
       setText("");
     } catch (error) {
       showToast("error", error instanceof Error ? error.message : "Не удалось отправить");
     } finally {
+      pending.current = false;
       setSending(false);
     }
   }
@@ -129,7 +137,12 @@ export function CoachChat({
           </div>
         </div>
       )}
-      {messages === null ? null : messages.length === 0 ? (
+      {failed ? (
+        <div role="alert" className="chat-empty">
+          Не удалось загрузить переписку
+          <button type="button" className="ds-btn ds-btn-3" onClick={() => setAttempt((n) => n + 1)}>Повторить</button>
+        </div>
+      ) : messages === null ? null : messages.length === 0 ? (
         emptyText ? <p className="chat-empty">{emptyText}</p> : null
       ) : (
         <div className="chat-list">

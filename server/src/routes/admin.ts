@@ -1,3 +1,4 @@
+import { flushLabDeletions } from "../lib/lab-files.js";
 import { FastifyInstance } from "fastify";
 import { z } from "zod";
 
@@ -426,6 +427,7 @@ export async function adminRoutes(app: FastifyInstance) {
       return reply.code(404).send({ message: "Пользователь не найден или его нельзя удалить" });
     }
 
+    await flushLabDeletions();
     return { ok: true };
   });
 

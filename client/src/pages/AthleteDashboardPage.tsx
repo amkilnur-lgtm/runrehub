@@ -5,7 +5,7 @@ import { UserAvatar } from "../components/UserAvatar";
 import { ClubEvents } from "../components/ClubEvents";
 import { ShareStoryButton } from "../components/ShareStoryButton";
 import { useApi } from "../hooks/useApi";
-import { formatAgo, formatDuration, formatKm, formatPace, pluralRu } from "../lib";
+import { formatAgo, formatDuration, formatKm, formatPace, pluralRu, clubDay } from "../lib";
 
 type FreshnessZone = "fresh" | "neutral" | "productive" | "overload";
 
@@ -18,6 +18,7 @@ type LatestWorkout = {
   average_speed: number | null;
   average_heartrate: number | null;
   coach_note: string | null;
+  own_reply: boolean;
   coach_name: string | null;
   coach_avatar_url: string | null;
 };
@@ -70,7 +71,7 @@ function shortDuration(seconds: number) {
 }
 
 function todayIndex() {
-  return (new Date().getDay() + 6) % 7;
+  return (clubDay().getDay() + 6) % 7;
 }
 
 function signedKm(meters: number) {
@@ -104,12 +105,12 @@ function LatestRunBlock({ workout }: { workout: LatestWorkout }) {
             <span>пульс</span>
           </div>
         </div>
-        {/* последнее сообщение тренера одной строкой — без синей плашки */}
+        {/* Последняя личная реплика по тренировке. */}
         {workout.coach_note ? (
           <div className="home-coach">
-            <UserAvatar fullName={workout.coach_name ?? "Тренер"} avatarUrl={workout.coach_avatar_url} className="chat-av" ariaHidden />
+            {!workout.own_reply && <UserAvatar fullName={workout.coach_name ?? "Тренер"} avatarUrl={workout.coach_avatar_url} className="chat-av" ariaHidden />}
             <p>
-              <b>Тренер:</b> {workout.coach_note}
+              <b>{workout.own_reply ? "Вы" : "Тренер"}:</b> {workout.coach_note}
             </p>
           </div>
         ) : (
@@ -134,7 +135,7 @@ function WeekBlock({ highlights, weekMeters }: { highlights: Highlights; weekMet
         <span style={{ fontSize: 14, fontWeight: 700, color: "var(--ink-muted)" }}>Эта неделя</span>
         {weekMeters > 0 ? (
           <span style={{ fontSize: 13.5, fontWeight: 700, color: delta >= 0 ? "var(--good-ink)" : "var(--ink-muted)" }}>
-            {signedKm(delta)} км к прошлой
+            {signedKm(delta)} км {["к прошлому понедельнику", "к прошлому вторнику", "к прошлой среде", "к прошлому четвергу", "к прошлой пятнице", "к прошлой субботе", "к прошлой неделе"][today]}
           </span>
         ) : null}
       </div>
@@ -144,7 +145,7 @@ function WeekBlock({ highlights, weekMeters }: { highlights: Highlights; weekMet
       </div>
       {weekMeters === 0 ? (
         <p className="ds-sub" style={{ margin: "-6px 0 14px" }}>
-          Неделя только началась
+          На этой неделе пока нет пробежек
           {highlights.weeklyDistances.length > 1 && highlights.weeklyDistances[highlights.weeklyDistances.length - 2]! > 0
             ? ` · на прошлой\u00a0— ${formatKm(highlights.weeklyDistances[highlights.weeklyDistances.length - 2]!)}\u00a0км`
             : ""}
@@ -227,7 +228,7 @@ function RegularityBlock({ highlights }: { highlights: Highlights }) {
         </b>
         <div className="home-reg-sub">
           {streak >= 2
-            ? `последние ${streak} — подряд`
+            ? `Серия — ${streak} ${pluralRu(streak, "неделя", "недели", "недель")}`
             : withRuns === 0
               ? "одна пробежка на этой неделе — и начнётся серия"
               : "каждая неделя с бегом идёт в счёт"}

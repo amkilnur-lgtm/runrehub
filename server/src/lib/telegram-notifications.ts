@@ -1,3 +1,6 @@
+import { averageHeartrateSql } from "./workout-fields.js";
+import { getAthleteZones, getWorkoutZoneSeconds } from "./hr-zones.js";
+import { zoneShares, workoutZoneShares, type ZonePercentages } from "./zone-shares.js";
 import { FastifyBaseLogger } from "fastify";
 
 import { config } from "../config.js";
@@ -46,12 +49,7 @@ type PeriodReportData = {
   averageHeartrate: number | null;
   // null, если хоть у одной тренировки периода калорий нет (частичная сумма врёт)
   totalCalories: number | null;
-  zonePercentages: {
-    under130: number;
-    from130To150: number;
-    from150To162: number;
-    from162Plus: number;
-  };
+  zonePercentages: ZonePercentages | null;
 };
 
 export type WeeklyReportPreviewItem = PeriodReportData & {
@@ -340,52 +338,6 @@ export async function getMonthlyTelegramPreview(trainerId: number, monthDate: st
   };
 }
 
-function getHeartRateZoneIndex(heartRate: number) {
-  if (!Number.isFinite(heartRate) || heartRate <= 0) {
-    return -1;
-  }
-  if (heartRate < 130) {
-    return 0;
-  }
-  if (heartRate < 150) {
-    return 1;
-  }
-  if (heartRate < 162) {
-    return 2;
-  }
-  return 3;
-}
-
-function computeZonePercentages(zoneSeconds: number[]) {
-  const totalSeconds = zoneSeconds.reduce((sum, value) => sum + value, 0);
-  if (totalSeconds <= 0) {
-    return {
-      under130: 0,
-      from130To150: 0,
-      from150To162: 0,
-      from162Plus: 0
-    };
-  }
-
-  const rawPercentages = zoneSeconds.map((seconds) => (seconds / totalSeconds) * 100);
-  const rounded = rawPercentages.map((value) => Math.round(value));
-  const roundedTotal = rounded.reduce((sum, value) => sum + value, 0);
-  if (roundedTotal !== 100) {
-    const largestIndex = rawPercentages.reduce(
-      (bestIndex, value, index, values) => (value > values[bestIndex]! ? index : bestIndex),
-      0
-    );
-    rounded[largestIndex] += 100 - roundedTotal;
-  }
-
-  return {
-    under130: rounded[0] ?? 0,
-    from130To150: rounded[1] ?? 0,
-    from150To162: rounded[2] ?? 0,
-    from162Plus: rounded[3] ?? 0
-  };
-}
-
 // --- Карточки-картинки ---
 // Рисуем PNG; если отрисовка упала (шрифты, данные) — шлём прежний текст, чтобы
 // тренер всё равно получил отчёт. Ошибку отправки не глушим: её повторит воркер.
@@ -473,26 +425,20 @@ async function loadWorkoutCardData(workoutId: number) {
   const workout = view.workout as Record<string, unknown>;
   const viewStreams = view.streams;
 
-  const zoneSeconds = [0, 0, 0, 0];
-  const time = viewStreams?.time ?? [];
-  const heartrate = viewStreams?.heartrate ?? [];
-  const size = Math.min(time.length, heartrate.length);
-  for (let index = 1; index < size; index += 1) {
-    const dt = time[index]! - time[index - 1]!;
-    const zoneIndex = getHeartRateZoneIndex(heartrate[index]!);
-    if (Number.isFinite(dt) && dt > 0 && dt < 60 && zoneIndex >= 0) {
-      zoneSeconds[zoneIndex] += dt;
-    }
-  }
+  const userId = Number(row.user_id);
+  const zones = (await getAthleteZones([userId])).get(userId);
+  const zonePercentages = zones
+    ? workoutZoneShares(viewStreams?.heartrate ?? [], viewStreams?.time ?? [], zones.bounds)
+    : null;
   const route = (viewStreams?.latlng ?? []).filter(
     (point): point is [number, number] =>
       Array.isArray(point) && Number.isFinite(point[0]) && Number.isFinite(point[1]) && (point[0] !== 0 || point[1] !== 0)
   );
-  return { row, workout, zoneSeconds, route };
+  return { row, workout, zonePercentages, route };
 }
 
 export async function buildStoryCardPng(workoutId: number, athleteName: string) {
-  const { row, workout, zoneSeconds, route } = await loadWorkoutCardData(workoutId);
+  const { row, workout, zonePercentages, route } = await loadWorkoutCardData(workoutId);
   const toNumber = (value: unknown) => (value === null || value === undefined ? null : Number(value));
   return renderStoryCard({
     title: String(workout.name ?? row.name ?? "Пробежка"),
@@ -504,12 +450,12 @@ export async function buildStoryCardPng(workoutId: number, athleteName: string) 
     averageHeartrate: toNumber(workout.average_heartrate),
     elevationGain: Number(workout.elevation_gain ?? 0),
     route: route.length >= 2 ? route : null,
-    zonePercentages: computeZonePercentages(zoneSeconds)
+    zonePercentages
   });
 }
 
 export async function buildWorkoutCardPng(workoutId: number, athleteName: string) {
-  const { row, workout, zoneSeconds } = await loadWorkoutCardData(workoutId);
+  const { row, workout, zonePercentages } = await loadWorkoutCardData(workoutId);
   const toNumber = (value: unknown) => (value === null || value === undefined ? null : Number(value));
 
   return renderWorkoutCard({
@@ -525,12 +471,12 @@ export async function buildWorkoutCardPng(workoutId: number, athleteName: string
     maxHeartrate: toNumber(workout.max_heartrate),
     // В чате тренера карта не нужна (решение 07.11.2026): карточка без маршрута компактнее
     route: null,
-    zonePercentages: computeZonePercentages(zoneSeconds)
+    zonePercentages
   });
 }
 
-export async function enqueueNewWorkoutTelegramNotification(workoutId: number) {
-  const { rows } = await pool.query(
+export async function enqueueNewWorkoutTelegramNotification(workoutId: number, db: Pick<import("pg").PoolClient, "query"> = pool) {
+  const { rows } = await db.query(
     `
       insert into telegram_notification_jobs (workout_id, coach_user_id, kind)
       select w.id, athlete.coach_id, 'new_workout'
@@ -675,29 +621,6 @@ async function claimPendingJob() {
 
     const { rows } = await client.query<PendingTelegramJob>(
       `
-        with candidate_job as (
-          select
-            job.id,
-            job.kind,
-            job.workout_id,
-            job.coach_user_id,
-            job.athlete_user_id,
-            job.report_week_start,
-            job.report_month_start
-          from telegram_notification_jobs job
-          where (
-            job.status = 'pending'
-            or (job.status = 'failed' and job.attempts < $1)
-            or (
-              job.status = 'processing'
-              and job.attempts < $1
-              and job.updated_at < now() - interval '10 minutes'
-            )
-          )
-          order by job.created_at asc
-          limit 1
-          for update skip locked
-        )
         select
           job.id,
           job.kind,
@@ -711,18 +634,30 @@ async function claimPendingJob() {
           workout.distance_meters,
           workout.average_speed,
           workout.average_heartrate
-        from candidate_job job
+        from telegram_notification_jobs job
         join users coach on coach.id = job.coach_user_id
         left join workouts workout on workout.id = job.workout_id
         left join users workout_athlete on workout_athlete.id = workout.user_id
         left join users report_athlete on report_athlete.id = job.athlete_user_id
-        where coach.telegram_notifications_enabled = true
+        where (
+            job.status = 'pending'
+            or (job.status = 'failed' and job.attempts < $1)
+            or (
+              job.status = 'processing'
+              and job.attempts < $1
+              and job.updated_at < now() - interval '10 minutes'
+            )
+          )
+          and coach.role = 'trainer' and coach.telegram_notifications_enabled = true
           and nullif(trim(coach.telegram_chat_id), '') is not null
           and (
-            (job.kind = 'new_workout' and workout.id is not null)
-            or (job.kind = 'weekly_report' and report_athlete.id is not null and job.report_week_start is not null)
-            or (job.kind = 'monthly_report' and report_athlete.id is not null and job.report_month_start is not null)
+            (job.kind = 'new_workout' and workout_athlete.coach_id = coach.id)
+            or (job.kind = 'weekly_report' and report_athlete.coach_id = coach.id and job.report_week_start is not null)
+            or (job.kind = 'monthly_report' and report_athlete.coach_id = coach.id and job.report_month_start is not null)
           )
+        order by job.created_at, job.id
+        limit 1
+        for update of job skip locked
       `,
       [MAX_TELEGRAM_ATTEMPTS]
     );
@@ -786,6 +721,7 @@ async function buildPeriodReportData(
   periodEnd: Date
 ): Promise<PeriodReportData | null> {
   const summaryResult = await pool.query<{
+    workout_ids: number[];
     athlete_name: string;
     workout_count: number | string;
     total_distance_meters: number | string | null;
@@ -798,17 +734,18 @@ async function buildPeriodReportData(
     `
       select
         athlete.full_name as athlete_name,
+        array_agg(w.id) as workout_ids,
         count(w.id)::int as workout_count,
         coalesce(sum(coalesce(wc.corrected_distance_meters, w.distance_meters)), 0) as total_distance_meters,
         coalesce(sum(coalesce(wc.corrected_moving_time_seconds, w.moving_time_seconds)), 0) as total_moving_time_seconds,
         coalesce(sum(coalesce(wc.corrected_elevation_gain, w.elevation_gain)), 0) as total_elevation_gain,
         coalesce(sum(
-          coalesce(wc.corrected_average_heartrate, w.average_heartrate)
+          ${averageHeartrateSql}
           * coalesce(wc.corrected_moving_time_seconds, w.moving_time_seconds)
-        ) filter (where coalesce(wc.corrected_average_heartrate, w.average_heartrate) is not null), 0) as weighted_heartrate_sum,
+        ) filter (where ${averageHeartrateSql} is not null), 0) as weighted_heartrate_sum,
         coalesce(sum(
           coalesce(wc.corrected_moving_time_seconds, w.moving_time_seconds)
-        ) filter (where coalesce(wc.corrected_average_heartrate, w.average_heartrate) is not null), 0) as heartrate_time_seconds,
+        ) filter (where ${averageHeartrateSql} is not null), 0) as heartrate_time_seconds,
         case when count(w.calories) = count(w.id) then sum(w.calories) end as total_calories
       from workouts w
       join users athlete on athlete.id = w.user_id
@@ -827,68 +764,14 @@ async function buildPeriodReportData(
     return null;
   }
 
-  const streamRowsResult = await pool.query<{
-    moving_time_seconds: number | string | null;
-    average_heartrate: number | string | null;
-    corrected_streams: {
-      time?: unknown;
-      heartrate?: unknown;
-    } | null;
-    time_stream: number[] | null;
-    heartrate_stream: number[] | null;
-  }>(
-    `
-      select
-        coalesce(wc.corrected_moving_time_seconds, w.moving_time_seconds) as moving_time_seconds,
-        coalesce(wc.corrected_average_heartrate, w.average_heartrate) as average_heartrate,
-        wc.corrected_streams,
-        ws.time_stream,
-        ws.heartrate_stream
-      from workouts w
-      left join workout_corrections wc on wc.workout_id = w.id
-      left join workout_streams ws on ws.workout_id = w.id
-      where w.user_id = $1
-        and w.start_date >= $2
-        and w.start_date < $3
-      order by w.start_date asc
-    `,
-    [athleteUserId, periodStart.toISOString(), periodEnd.toISOString()]
-  );
-
-  const zoneSeconds = [0, 0, 0, 0];
-
-  for (const row of streamRowsResult.rows) {
-    const correctedTime = Array.isArray(row.corrected_streams?.time)
-      ? row.corrected_streams.time.filter((value): value is number => typeof value === "number" && Number.isFinite(value))
-      : null;
-    const correctedHeartrate = Array.isArray(row.corrected_streams?.heartrate)
-      ? row.corrected_streams.heartrate.filter((value): value is number => typeof value === "number" && Number.isFinite(value))
-      : null;
-    const timeStream = correctedTime ?? (Array.isArray(row.time_stream) ? row.time_stream : []);
-    const heartrateStream = correctedHeartrate ?? (Array.isArray(row.heartrate_stream) ? row.heartrate_stream : []);
-
-    if (timeStream.length >= 2 && heartrateStream.length >= 2) {
-      const size = Math.min(timeStream.length, heartrateStream.length);
-      for (let index = 1; index < size; index += 1) {
-        const dt = timeStream[index]! - timeStream[index - 1]!;
-        if (!Number.isFinite(dt) || dt <= 0) {
-          continue;
-        }
-
-        const zoneIndex = getHeartRateZoneIndex(heartrateStream[index]!);
-        if (zoneIndex >= 0) {
-          zoneSeconds[zoneIndex] += dt;
-        }
-      }
-      continue;
-    }
-
-    const zoneIndex = getHeartRateZoneIndex(Number(row.average_heartrate ?? NaN));
-    const fallbackSeconds = Number(row.moving_time_seconds ?? 0);
-    if (zoneIndex >= 0 && Number.isFinite(fallbackSeconds) && fallbackSeconds > 0) {
-      zoneSeconds[zoneIndex] += fallbackSeconds;
-    }
-  }
+  // Те же исправленные записи и персональные зоны, что в кабинете тренера.
+  // Без ряда измерений нельзя отнести всю пробежку к зоне среднего пульса.
+  const personal = await getAthleteZones([athleteUserId]);
+  const zones = personal.get(athleteUserId);
+  const byWorkout = await getWorkoutZoneSeconds(summary.workout_ids.map(Number), personal);
+  const seconds = [0, 0, 0, 0, 0];
+  for (const values of byWorkout.values()) values.forEach((value, i) => { seconds[i] += value; });
+  const zonePercentages = zones ? zoneShares(seconds, zones.bounds) : null;
 
   const totalDistanceMeters = Number(summary.total_distance_meters ?? 0);
   const totalMovingTimeSeconds = Number(summary.total_moving_time_seconds ?? 0);
@@ -907,7 +790,7 @@ async function buildPeriodReportData(
     averageHeartrate:
       heartrateTimeSeconds > 0 ? weightedHeartrateSum / heartrateTimeSeconds : null,
     totalCalories: summary.total_calories === null ? null : Number(summary.total_calories),
-    zonePercentages: computeZonePercentages(zoneSeconds)
+    zonePercentages
   };
 }
 

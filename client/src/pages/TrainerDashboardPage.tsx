@@ -1,28 +1,29 @@
+import { useContext, useEffect } from "react";
 import { Link } from "react-router-dom";
 
+import { ReviewCountContext } from "../components/AppLayout";
 import { GroupHeatmap } from "../components/GroupHeatmap";
 import { formatGoalTime } from "../components/Results";
 import { UserAvatar } from "../components/UserAvatar";
 import { useApi } from "../hooks/useApi";
-import { formatAgo, formatKm, pluralRu } from "../lib";
+import { clubDay, formatAgo, formatKm, pluralRu } from "../lib";
 
 // «Группа» тренера (client/DESIGN.md): сначала очереди — кому я сейчас нужен,
 // потом тепловая карта группы по периодам.
 
 type DashboardData = {
   athletes: Array<{ id: number; full_name: string; avatar_url: string | null; last_workout_at: string | null }>;
-  recentWorkouts: Array<{
-    id: number;
-    user_id: number;
-    name: string;
-    start_date: string;
-    distance_meters: number;
-    athlete_name: string;
-    athlete_avatar_url: string | null;
-    has_feedback: boolean;
-    is_this_week: boolean;
-  }>;
-  feedback: { pendingCount: number };
+  feedback: {
+    pendingCount: number;
+    preview: Array<{
+      id: number;
+      name: string;
+      start_date: string;
+      distance_meters: number;
+      athlete_name: string;
+      athlete_avatar_url: string | null;
+    }>;
+  };
   upcomingStarts: Array<{
     id: number;
     user_id: number;
@@ -62,6 +63,11 @@ function raceDay(iso: string) {
 export function TrainerDashboardPage() {
   const { data, loading, error } = useApi<DashboardData>("/api/trainer/dashboard");
 
+  const setReviewCount = useContext(ReviewCountContext);
+  useEffect(() => {
+    if (data) setReviewCount(data.feedback.pendingCount);
+  }, [data, setReviewCount]);
+
   if (loading && !data) {
     return (
       <div className="ds-screen is-wide">
@@ -79,14 +85,13 @@ export function TrainerDashboardPage() {
     );
   }
 
-  // ждут комментария — только пробежки этой недели
-  const pending = data.recentWorkouts.filter((workout) => workout.is_this_week && !workout.has_feedback);
+  const pending = data.feedback.preview;
   const inactive = data.athletes
     .map((athlete) => ({ athlete, days: daysSince(athlete.last_workout_at) }))
-    .filter(({ days }) => days === null || days >= INACTIVE_DAYS)
+    .filter(({ days }) => days !== null && days >= INACTIVE_DAYS)
     .sort((a, b) => (b.days ?? 9999) - (a.days ?? 9999));
-  const weekEnd = new Date();
-  weekEnd.setHours(0, 0, 0, 0);
+  const noRuns = data.athletes.filter(athlete => !athlete.last_workout_at);
+  const weekEnd = clubDay();
   weekEnd.setDate(weekEnd.getDate() + 7);
   const startsSoon = data.upcomingStarts.filter((start) => raceDay(start.race_date).date < weekEnd);
   const week = data.stats.week;
@@ -106,7 +111,7 @@ export function TrainerDashboardPage() {
           <div>
             <div className="ds-grp">
               <span>
-                Ждут комментария · <b className="group-count">{data.feedback.pendingCount}</b>
+                На разбор за 3 дня · <b className="group-count">{data.feedback.pendingCount}</b>
               </span>
               {pending.length ? (
                 <Link className="ds-link" style={{ fontSize: 14 }} to="/trainer/review">
@@ -117,7 +122,7 @@ export function TrainerDashboardPage() {
             {pending.length ? (
               <>
                 <div className="ds-list">
-                  {pending.slice(0, 3).map((workout) => (
+                  {pending.map((workout) => (
                     <Link key={workout.id} className="ds-li" to={`/trainer/workouts/${workout.id}`}>
                       <UserAvatar fullName={workout.athlete_name} avatarUrl={workout.athlete_avatar_url} className="avatar-sm" />
                       <div className="ds-m">
@@ -138,7 +143,7 @@ export function TrainerDashboardPage() {
               <div className="ds-list">
                 <div className="ds-li">
                   <div className="ds-m">
-                    <span>На этой неделе всё прокомментировано</span>
+                    <span>За последние 3 дня нет пробежек на разбор</span>
                   </div>
                 </div>
               </div>
@@ -157,11 +162,24 @@ export function TrainerDashboardPage() {
                     <div className="ds-m">
                       <b>{athlete.full_name.split(" ")[0]}</b>
                       <span>
-                        {days === null
-                          ? "ещё не бегал(а)"
-                          : `последняя — ${days} ${pluralRu(days, "день", "дня", "дней")} назад`}
+                        {days !== null && `последняя — ${days} ${pluralRu(days, "день", "дня", "дней")} назад`}
                       </span>
                     </div>
+                    <Chevron />
+                  </Link>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {noRuns.length ? (
+            <div>
+              <div className="ds-grp"><span>Пока нет пробежек</span></div>
+              <div className="ds-list">
+                {noRuns.map(athlete => (
+                  <Link key={athlete.id} className="ds-li" to={`/trainer/athletes/${athlete.id}`}>
+                    <UserAvatar fullName={athlete.full_name} avatarUrl={athlete.avatar_url} className="avatar-sm" />
+                    <div className="ds-m"><b>{athlete.full_name}</b></div>
                     <Chevron />
                   </Link>
                 ))}
@@ -172,7 +190,7 @@ export function TrainerDashboardPage() {
           {startsSoon.length ? (
             <div>
               <div className="ds-grp">
-                <span>Старты на этой неделе</span>
+                <span>Старты в ближайшие 7 дней</span>
               </div>
               <div className="ds-list">
                 {startsSoon.map((start) => (

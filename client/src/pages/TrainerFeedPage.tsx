@@ -1,9 +1,8 @@
 import { useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 
 import { AthleteFeed } from "../components/AthleteFeed";
-import { useToast } from "../components/ToastProvider";
-import { congratulate as sendCongrats } from "../lib-congrats";
+import { useClubLike } from "../lib-congrats";
 import { BirthdayDialog } from "../components/BirthdayDialog";
 import { UserAvatar } from "../components/UserAvatar";
 import { forgetApiCache, useApi } from "../hooks/useApi";
@@ -20,6 +19,7 @@ type Person = {
   is_me: boolean;
   member_since: string;
   last_run_at: string | null;
+  liked_last: boolean;
   last_workout_id: number | null;
   birthday: {
     day: number;
@@ -76,8 +76,6 @@ export function TrainerFeedPage({
   const { data: club, refresh } = useApi<Club>(`${base}/club`);
   const [search, setSearch] = useSearchParams();
   const tab = search.get("tab") === "roster" ? "roster" : "feed";
-  const showToast = useToast();
-  const navigate = useNavigate();
   const [editing, setEditing] = useState(false);
 
   const profileHref = (person: Person) =>
@@ -86,19 +84,7 @@ export function TrainerFeedPage({
       : person.is_me
         ? "/athlete"
         : `/athlete/athletes/${person.id}`;
-  // поздравление — лайк последней пробежки (общение — в чате группы в Telegram); тренер — открывает спортсмена
-  const congratulate = async (person: Person) => {
-    if (viewer === "trainer" || !person.last_workout_id) {
-      navigate(profileHref(person));
-      return;
-    }
-    try {
-      await sendCongrats(person.last_workout_id);
-      showToast("success", `Поздравили — ${person.full_name.split(" ")[0]} увидит лайк`);
-    } catch (error) {
-      showToast("error", error instanceof Error ? error.message : "Не получилось");
-    }
-  };
+  const { like, liked, busy } = useClubLike();
   const me = club
     ? ([club.coach, ...club.athletes].find((person) => person?.is_me) ?? null)
     : null;
@@ -141,12 +127,15 @@ export function TrainerFeedPage({
               <span>{person.full_name}</span>
             </div>
           </div>
-          {/* тренер поздравляет в Telegram сам; спортсмену — лайк последней пробежки */}
-          {viewer === "athlete" ? (
-            <button type="button" className="ds-btn ds-btn-1" onClick={() => void congratulate(person)}>
-              Поздравить
+          {viewer === "athlete" && person.last_workout_id && !person.is_coach ? (
+            <button type="button" className="ds-btn ds-btn-1"
+              disabled={!!busy || person.liked_last || liked.includes(person.last_workout_id)}
+              onClick={() => void like(person.last_workout_id!)}>
+              {person.liked_last || liked.includes(person.last_workout_id) ? "Лайк поставлен ✓" : "Лайк пробежке"}
             </button>
-          ) : null}
+          ) : (
+            <Link className="ds-btn ds-btn-2" to={profileHref(person)}>Открыть профиль</Link>
+          )}
         </section>
       ))}
 

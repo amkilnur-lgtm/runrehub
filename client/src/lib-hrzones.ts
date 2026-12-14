@@ -11,17 +11,7 @@ export type AthleteHrZones = {
 // без данных — клубный порог 170 (как на сервере)
 export const DEFAULT_HR_ZONES: AthleteHrZones = { bounds: [144, 152, 161, 169], lthr: 170, max_hr: null, source: "default", ignored_icu_max: null };
 
-export function zoneIndex(bpm: number, bounds: number[]) {
-  let index = 0;
-  while (index < 4 && bpm > bounds[index]!) index += 1;
-  return index;
-}
-
-export function zoneRangeLabels(bounds: number[]) {
-  return [0, 1, 2, 3, 4].map((zone) =>
-    zone === 0 ? `до ${bounds[0]}` : zone === 4 ? `${bounds[3]! + 1}+` : `${bounds[zone - 1]! + 1}–${bounds[zone]}`
-  );
-}
+export { zoneIndex, zoneRangeLabels, workoutZoneShares } from "../../server/src/lib/zone-shares";
 
 export function zonesSourceNote(zones: AthleteHrZones) {
   if (zones.source === "coach")

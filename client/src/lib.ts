@@ -51,15 +51,15 @@ export function formatAgo(value: string) {
   if (min < 60) return `${min} ${pluralRu(min, "мин", "мин", "мин")} назад`;
   // «вчера» — по календарным дням, а не «меньше 48 часов»: пробежка позавчера вечером
   // утром спустя 36 ч иначе показывалась как вчерашняя
-  const dayStart = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const dayStart = (date: Date) => clubDay(date).getTime();
   const days = Math.round((dayStart(now) - dayStart(then)) / 86_400_000);
-  const time = then.toLocaleString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  const time = then.toLocaleString("ru-RU", { timeZone: "Asia/Yekaterinburg", hour: "2-digit", minute: "2-digit" });
   if (days === 0) {
     const hours = Math.floor(min / 60);
     return `${hours} ${pluralRu(hours, "ч", "ч", "ч")} назад`;
   }
   if (days === 1) return `вчера, ${time}`;
-  return then.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  return then.toLocaleString("ru-RU", { timeZone: "Asia/Yekaterinburg", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 
 // Километры для сводок: «24,6», от 100 км — без десятых
@@ -75,4 +75,10 @@ export function greetingFor(date: Date) {
   if (hour < 12) return "Доброе утро";
   if (hour < 18) return "Добрый день";
   return "Добрый вечер";
+}
+
+// Календарная дата клуба для подписей и группировки, без времени суток.
+const clubCalendar = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Yekaterinburg" });
+export function clubDay(value: string | Date = new Date()) {
+  return new Date(clubCalendar.format(new Date(value)) + "T00:00:00");
 }

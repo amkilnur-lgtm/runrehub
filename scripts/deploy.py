@@ -1,6 +1,8 @@
 import argparse
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
 import time
@@ -206,6 +208,19 @@ def ensure_free_space(password: str, args: argparse.Namespace) -> bool:
     return False
 
 
+def deployment_command(remote_dir: str, revision: str | None) -> str:
+    update = "git pull --ff-only"
+    if revision:
+        if not re.fullmatch(r"[a-f0-9]{40}", revision):
+            raise ValueError("Invalid Git revision")
+        update = (
+            'git fetch && git diff --quiet HEAD -- && '
+            f'test "$(git rev-parse @{{u}})" = {revision} && '
+            f'git merge --ff-only {revision} && test "$(git rev-parse HEAD)" = {revision}'
+        )
+    return f"cd {shlex.quote(remote_dir)} && {update} && docker compose up -d --build"
+
+
 def deploy(args: argparse.Namespace) -> int:
     password = require_password(args.password)
 
@@ -213,11 +228,7 @@ def deploy(args: argparse.Namespace) -> int:
     if not ensure_free_space(password, args):
         return 1
 
-    deploy_command = (
-        f"cd {args.remote_dir} && "
-        "git pull --ff-only && "
-        "docker compose up -d --build"
-    )
+    deploy_command = deployment_command(args.remote_dir, args.revision)
 
     print("[1/3] Deploying on server...")
     deploy_result = run_remote_streamed(
@@ -262,6 +273,7 @@ def parse_args() -> argparse.Namespace:
     config_data = load_config()
 
     parser = argparse.ArgumentParser(description="Deploy RunRehab to the production server.")
+    parser.add_argument("--revision", help="Require this verified commit on the upstream branch")
     parser.add_argument("--host", default=config_data.get("host", DEFAULT_HOST))
     parser.add_argument("--user", default=config_data.get("user", DEFAULT_USER))
     parser.add_argument("--password", default=config_data.get("password"))

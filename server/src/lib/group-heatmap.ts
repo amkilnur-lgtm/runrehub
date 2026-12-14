@@ -6,7 +6,7 @@ import { getAthleteZones, getWorkoutZoneSeconds } from "./hr-zones.js";
 // Уровни: эта неделя по дням · 10 недель · 6 периодов по 4 недели · 6 месяцев.
 export type HeatmapLevel = "days" | "weeks" | "blocks" | "months";
 
-// Границы периодов уровня: [начало, конец) в UTC, как остальная статистика (date_trunc)
+// Границы периодов уровня: [начало, конец) по Екатеринбургу, как остальная статистика (date_trunc)
 function periodsSql(level: HeatmapLevel) {
   switch (level) {
     case "days":

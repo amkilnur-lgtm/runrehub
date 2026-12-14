@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../api";
-import { useApi } from "../hooks/useApi";
-import { formatDuration, formatKm, formatPace } from "../lib";
+import { sessionGeneration, useApi } from "../hooks/useApi";
+import { formatDuration, formatKm, formatPace, pluralRu, clubDay } from "../lib";
 
 // Вкладка «Пробежки»: километраж по неделям одним графиком и хронологический
 // список, сгруппированный по неделям с суммой в заголовке группы.
@@ -28,7 +28,7 @@ type RunsData = {
 const DAY_SHORT = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
 const MONTHS = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
 
-// понедельник недели в локальном времени — ключ группы
+// Группировка по календарю клуба, независимо от часового пояса устройства.
 function weekStart(date: Date) {
   const start = new Date(date.getFullYear(), date.getMonth(), date.getDate());
   start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
@@ -47,7 +47,7 @@ function weekLabel(start: Date, currentStart: Date) {
 function groupByWeek(workouts: WorkoutRow[]) {
   const groups: { start: Date; meters: number; rows: WorkoutRow[] }[] = [];
   for (const workout of workouts) {
-    const start = weekStart(new Date(workout.start_date));
+    const start = weekStart(clubDay(workout.start_date));
     const last = groups[groups.length - 1];
     if (last && last.start.getTime() === start.getTime()) {
       last.rows.push(workout);
@@ -69,13 +69,19 @@ function CommentIcon() {
 
 // догруженные страницы списка живут дольше экрана: после «назад» список той же
 // длины, и прокрутка встаёт на прежнее место
-let rememberedExtra: { firstId: number | null; items: WorkoutRow[]; cursor: RunsData["nextCursor"] } | null = null;
+let savedPages: { generation: number; firstId: number | null; items: WorkoutRow[]; cursor: RunsData["nextCursor"] } | null = null;
 
 export function AthleteRunsPage() {
+  const generation = sessionGeneration();
+  const rememberedExtra = savedPages?.generation === generation ? savedPages : null;
   const { data, loading, error } = useApi<RunsData>("/api/athlete/dashboard");
   const [extra, setExtra] = useState<WorkoutRow[]>(() => rememberedExtra?.items ?? []);
   const [cursor, setCursor] = useState<RunsData["nextCursor"]>(() => rememberedExtra?.cursor ?? null);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [moreError, setMoreError] = useState(false);
+  const [selected, setSelected] = useState<string | null>(null);
+  const selectedStart = selected ? clubDay(selected) : null;
+  const needsMore = !!cursor && (!selected || new Date(cursor.beforeDate) >= new Date(selected));
   const sentinelRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -91,13 +97,13 @@ export function AthleteRunsPage() {
   }, [data]);
 
   useEffect(() => {
-    if (data) rememberedExtra = { firstId: data.workouts[0]?.id ?? null, items: extra, cursor };
+    if (data && generation === sessionGeneration()) savedPages = { generation, firstId: data.workouts[0]?.id ?? null, items: extra, cursor };
   }, [data, extra, cursor]);
 
   // подгрузка при прокрутке: следующая страница, когда низ списка близко
   useEffect(() => {
     const node = sentinelRef.current;
-    if (!node || !cursor) return undefined;
+    if (!node || !needsMore || loadingMore || moreError) return undefined;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) void loadMore();
@@ -110,12 +116,15 @@ export function AthleteRunsPage() {
 
   async function loadMore() {
     if (!cursor || loadingMore) return;
+    setMoreError(false);
     setLoadingMore(true);
     try {
       const search = new URLSearchParams({ beforeDate: cursor.beforeDate, beforeId: String(cursor.beforeId) });
       const more = await api<RunsData>(`/api/athlete/dashboard?${search.toString()}`);
       setExtra((prev) => [...prev, ...more.workouts]);
       setCursor(more.nextCursor);
+    } catch {
+      setMoreError(true);
     } finally {
       setLoadingMore(false);
     }
@@ -144,9 +153,10 @@ export function AthleteRunsPage() {
   const average = finished.length ? finished.reduce((sum, value) => sum + value, 0) / finished.length : 0;
   const max = Math.max(...weeks, 1);
   const workouts = [...data.workouts, ...extra];
-  const groups = groupByWeek(workouts);
-  const currentStart = weekStart(new Date());
-  const firstWeek = weekStarts[0] ? new Date(weekStarts[0]) : null;
+  const groups = groupByWeek(workouts).filter(group => !selectedStart || group.start.getTime() === selectedStart.getTime());
+  const selectedIndex = selected ? weekStarts.indexOf(selected) : -1;
+  const currentStart = weekStart(clubDay());
+  const firstWeek = weekStarts[0] ? clubDay(weekStarts[0]) : null;
 
   return (
     <div className="ds-screen" style={{ gap: 20 }}>
@@ -154,7 +164,7 @@ export function AthleteRunsPage() {
         <h1 className="ds-title">Пробежки</h1>
         {weeks.length ? (
           <p className="ds-sub">
-            В среднем {formatKm(average)} км в неделю за {weeks.length} недель
+            В среднем {formatKm(average)} км в неделю за {finished.length} полных {pluralRu(finished.length, "неделю", "недели", "недель")}
           </p>
         ) : null}
       </div>
@@ -165,38 +175,43 @@ export function AthleteRunsPage() {
             <b style={{ fontSize: 15 }}>Километраж по неделям</b>
             <span style={{ fontSize: 13, color: "var(--ink-muted)", fontWeight: 600 }}>{weeks.length} недель</span>
           </div>
-          <div
-            className="runs-vol"
-            role="img"
-            aria-label={`Объём за ${weeks.length} недель: ${weeks.map((meters) => formatKm(meters)).join(", ")} км, последняя — эта неделя`}
-          >
-            {weeks.map((meters, index) => (
-              <i
-                key={weekStarts[index] ?? index}
-                className={index === weeks.length - 1 ? "is-current" : undefined}
-                style={{ height: `${Math.max((meters / max) * 100, 4)}%` }}
-                title={`${formatKm(meters)} км`}
-              />
-            ))}
+          <div className="runs-vol runs-picker" role="group" aria-label="Выбрать неделю">
+            {weeks.map((meters, index) => {
+              const start = weekStarts[index]!;
+              const label = `${weekLabel(clubDay(start), currentStart)} · ${formatKm(meters)} км`;
+              return (
+                <button key={start} type="button" aria-pressed={selected === start} aria-label={label}
+                  title={label} onClick={() => setSelected(selected === start ? null : start)}>
+                  <i className={index === weeks.length - 1 ? "is-current" : undefined}
+                    style={{ height: `${Math.max((meters / max) * 100, 4)}%` }} />
+                </button>
+              );
+            })}
           </div>
           <div className="runs-vax">
             <span>{firstWeek ? `${firstWeek.getDate()} ${MONTHS[firstWeek.getMonth()]}` : ""}</span>
             <span>эта неделя</span>
           </div>
+          {selectedStart && selectedIndex >= 0 ? (
+            <div className="runs-selection">
+              <strong aria-live="polite">{weekLabel(selectedStart, currentStart)} · {formatKm(weeks[selectedIndex]!)} км</strong>
+              <button type="button" className="ds-link" onClick={() => setSelected(null)}>Все недели</button>
+            </div>
+          ) : null}
         </section>
       ) : null}
 
-      {groups.length ? (
+      {groups.length || needsMore ? (
         <div>
           {groups.map((group, index) => (
             <div key={group.start.toISOString()}>
-              <div className="ds-grp" style={index ? { paddingTop: 20 } : undefined}>
+              {!selected && <div className="ds-grp" style={index ? { paddingTop: 20 } : undefined}>
                 <span>{weekLabel(group.start, currentStart)}</span>
                 <b>{formatKm(group.meters)} км</b>
-              </div>
+              </div>}
               <div className="ds-list">
                 {group.rows.map((workout) => {
-                  const date = new Date(workout.start_date);
+                  const date = clubDay(workout.start_date);
                   return (
                     <Link key={workout.id} className="ds-li" to={`/athlete/workouts/${workout.id}`}>
                       <div className="runs-dd">
@@ -218,16 +233,17 @@ export function AthleteRunsPage() {
               </div>
             </div>
           ))}
-          {cursor ? (
+          {needsMore ? (
             <div ref={sentinelRef} className="runs-more" aria-live="polite">
-              {loadingMore ? "Загружаем…" : ""}
+              {moreError ? <button className="ds-link" type="button" onClick={() => void loadMore()}>Повторить загрузку</button>
+                : loadingMore ? "Загружаем…" : ""}
             </div>
           ) : null}
         </div>
       ) : (
         <section className="ds-block ds-pad">
-          <b style={{ fontSize: 17 }}>Пока нет пробежек</b>
-          <p className="ds-sub">Они появятся сами после синхронизации с часами.</p>
+          <b style={{ fontSize: 17 }}>{selected ? "За эту неделю нет пробежек" : "Пока нет пробежек"}</b>
+          {!selected ? <p className="ds-sub">Они появятся сами после синхронизации с часами.</p> : null}
         </section>
       )}
     </div>

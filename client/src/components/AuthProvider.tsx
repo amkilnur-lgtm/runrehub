@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState } from "react";
 
 import { api, SESSION_EXPIRED_EVENT } from "../api";
 import { telegramInitData } from "../telegram";
+import { resetSessionCache } from "../hooks/useApi";
 import { User } from "../types";
 
 type AuthContextValue = {
@@ -21,10 +22,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   async function refresh() {
     try {
-      const data = await api<{ user: User }>("/api/auth/me");
-      setUser(data.user);
-    } catch {
-      setUser(await loginWithTelegram());
+      const session = await api<{ user: User }>("/api/auth/me").then((res) => res.user, loginWithTelegram);
+      if (user?.id !== session?.id) resetSessionCache();
+      setUser(session);
     } finally {
       setLoading(false);
     }
@@ -52,7 +52,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    const onSessionExpired = () => setUser(null);
+    const onSessionExpired = () => { resetSessionCache(); setUser(null); };
     window.addEventListener(SESSION_EXPIRED_EVENT, onSessionExpired);
     return () => window.removeEventListener(SESSION_EXPIRED_EVENT, onSessionExpired);
   }, []);
@@ -62,17 +62,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       method: "POST",
       body: JSON.stringify({ username, password, telegramInitData: telegramInitData ?? undefined })
     });
+    resetSessionCache();
     setUser(data.user);
     return data.user;
   }
 
   async function logout() {
     await api("/api/auth/logout", { method: "POST" });
+    resetSessionCache();
     setUser(null);
   }
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, logout, refresh, setUser }}>
+    <AuthContext.Provider key={user?.id ?? "guest"} value={{ user, loading, login, logout, refresh, setUser }}>
       {children}
     </AuthContext.Provider>
   );

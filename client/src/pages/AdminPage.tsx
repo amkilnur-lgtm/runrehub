@@ -73,12 +73,7 @@ type WeeklyPreviewItem = {
   totalElevationGain: number;
   averageSpeed: number | null;
   averageHeartrate: number | null;
-  zonePercentages: {
-    under130: number;
-    from130To150: number;
-    from150To162: number;
-    from162Plus: number;
-  };
+  zonePercentages: Array<{ label: string; percent: number }> | null;
 };
 
 type WeeklyPreviewState = {
@@ -186,7 +181,7 @@ export function AdminPage() {
     fullName: "",
     username: "",
     password: "",
-    role: "trainer",
+    role: "",
     coachId: ""
   });
   const [telegramDrafts, setTelegramDrafts] = useState<
@@ -254,7 +249,7 @@ export function AdminPage() {
         body: JSON.stringify({ forceIntervalMinutes: minutes })
       });
       setForceIntervalDraft(String(res.forceIntervalMinutes));
-      showToast("success", `Авто-форс: раз в ${res.forceIntervalMinutes} мин`);
+      showToast("success", `Синхронизация COROS — раз в ${res.forceIntervalMinutes} мин`);
     } catch (err: any) {
       showToast("error", `Не удалось сохранить: ${err.message}`);
     } finally {
@@ -337,7 +332,7 @@ export function AdminPage() {
           coachId: form.role === "athlete" && form.coachId ? Number(form.coachId) : null
         })
       });
-      setForm({ fullName: "", username: "", password: "", role: "trainer", coachId: "" });
+      setForm({ fullName: "", username: "", password: "", role: "", coachId: "" });
       usersApi.refresh();
       if (form.role === "trainer") {
         trainersApi.refresh();
@@ -729,6 +724,7 @@ export function AdminPage() {
               Пароль
               <input
                 required
+                type="password" autoComplete="new-password"
                 value={form.password}
                 onChange={(event) => setForm({ ...form, password: event.target.value })}
               />
@@ -736,9 +732,11 @@ export function AdminPage() {
             <label>
               Роль
               <select
+                required
                 value={form.role}
                 onChange={(event) => setForm({ ...form, role: event.target.value, coachId: "" })}
               >
+                <option value="" disabled>Выберите роль</option>
                 <option value="trainer">Тренер</option>
                 <option value="athlete">Спортсмен</option>
               </select>
@@ -805,7 +803,7 @@ export function AdminPage() {
       <>
       <section className="card admin-settings-card">
         <div>
-          <h2>Авто-форс COROS</h2>
+          <h2>Принудительная синхронизация COROS</h2>
           <p className="muted">
             Как часто сервер сам логинится в intervals.icu и форсит подтяжку из COROS для атлетов
             с сохранённым логином-паролем. Меньше интервал — свежее данные, больше запросов.
@@ -872,7 +870,7 @@ export function AdminPage() {
           </button>
         </div>
         <div className="list">
-          {athletes.map((user) => {
+          {[...athletes].sort((a, b) => Number(!!b.intervals_last_sync_error) - Number(!!a.intervals_last_sync_error)).map((user) => {
             const intervalsDraft = intervalsDrafts[user.id] ?? { icuAthleteId: "", apiKey: "" };
             const isIntervalsFormOpen = intervalsFormUserId === user.id;
             const chip = !user.icu_athlete_id
@@ -1316,10 +1314,9 @@ export function AdminPage() {
                                 {formatHeartRate(report.averageHeartrate)}
                               </div>
                               <div className="muted">
-                                Зоны: до 130 {report.zonePercentages.under130}% · 130-150{" "}
-                                {report.zonePercentages.from130To150}% · 150-162{" "}
-                                {report.zonePercentages.from150To162}% · 162+{" "}
-                                {report.zonePercentages.from162Plus}%
+                                {Array.isArray(report.zonePercentages)
+                                  ? "Зоны: " + report.zonePercentages.map(z => `${z.label} ${z.percent}%`).join(" · ")
+                                  : "Недостаточно данных пульса"}
                               </div>
                             </div>
                           </div>
@@ -1387,10 +1384,9 @@ export function AdminPage() {
                                 {formatHeartRate(report.averageHeartrate)}
                               </div>
                               <div className="muted">
-                                Зоны: до 130 {report.zonePercentages.under130}% · 130-150{" "}
-                                {report.zonePercentages.from130To150}% · 150-162{" "}
-                                {report.zonePercentages.from150To162}% · 162+{" "}
-                                {report.zonePercentages.from162Plus}%
+                                {Array.isArray(report.zonePercentages)
+                                  ? "Зоны: " + report.zonePercentages.map(z => `${z.label} ${z.percent}%`).join(" · ")
+                                  : "Недостаточно данных пульса"}
                               </div>
                             </div>
                           </div>

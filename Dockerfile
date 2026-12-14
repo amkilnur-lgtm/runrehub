@@ -5,10 +5,10 @@ ARG VITE_MAP_STYLE_URL
 ENV VITE_MAP_API_KEY=$VITE_MAP_API_KEY
 ENV VITE_MAP_STYLE_URL=$VITE_MAP_STYLE_URL
 
-COPY package.json ./
+COPY package.json package-lock.json ./
 COPY server/package.json server/package.json
 COPY client/package.json client/package.json
-RUN npm install --workspaces
+RUN npm ci --workspaces
 
 COPY server server
 COPY client client
@@ -18,9 +18,10 @@ FROM node:24-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 
-COPY package.json ./
+COPY package.json package-lock.json ./
 COPY server/package.json server/package.json
-RUN npm install --omit=dev --workspaces
+COPY client/package.json client/package.json
+RUN npm ci --omit=dev --workspace server
 
 COPY --from=builder /app/server/dist server/dist
 COPY --from=builder /app/client/dist server/dist/public

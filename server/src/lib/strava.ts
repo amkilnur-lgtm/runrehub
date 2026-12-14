@@ -175,8 +175,8 @@ export function parseLatLngStream(values: unknown[] | undefined) {
 }
 
 
-export async function saveActivityStreams(workoutId: number, streams: ActivityStreams) {
-  await pool.query(
+export async function saveActivityStreams(workoutId: number, streams: ActivityStreams, db: Pick<import("pg").PoolClient, "query"> = pool) {
+  await db.query(
     `
       insert into workout_streams (
         workout_id,
@@ -217,8 +217,8 @@ export async function saveActivityStreams(workoutId: number, streams: ActivitySt
 }
 
 // Обновляем net elevation для всех лапов одним запросом вместо цикла UPDATE
-export async function applyLapElevationChanges(workoutId: number, altitude: number[]) {
-  const lapsResult = await pool.query(
+export async function applyLapElevationChanges(workoutId: number, altitude: number[], db: Pick<import("pg").PoolClient, "query"> = pool) {
+  const lapsResult = await db.query(
     `
       select id, start_index, end_index
       from workout_laps
@@ -241,7 +241,7 @@ export async function applyLapElevationChanges(workoutId: number, altitude: numb
   if (ids.length === 0) return;
 
   // Один UPDATE для всех лапов через unnest
-  await pool.query(
+  await db.query(
     `
       update workout_laps as wl
       set elevation_gain = updates.elevation

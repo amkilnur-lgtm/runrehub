@@ -1,8 +1,9 @@
-import { Suspense, useEffect, useState } from "react";
+import { createContext, Suspense, useEffect, useState } from "react";
 import { NavLink, Outlet, ScrollRestoration, useLocation, useNavigate } from "react-router-dom";
 
 import { api } from "../api";
 
+import darkLogo from "../assets/logo-dark.png";
 import logoImage from "../assets/logo-red-horizontal.webp";
 import { useAuth } from "./AuthProvider";
 import { EditableAvatarMenu } from "./EditableAvatarMenu";
@@ -51,19 +52,23 @@ const NAV_BY_ROLE: Record<string, NavItem[]> = {
   ]
 };
 
+export const ReviewCountContext = createContext<(count: number) => void>(() => {});
+
 export function AppLayout() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const nav = user ? NAV_BY_ROLE[user.role] ?? [] : [];
   const location = useLocation();
-  // счётчик только у «Разбора»: пробежки этой недели без комментария
+  // Группа и разбор сами сообщают остаток из той же выборки, что видит тренер.
   const [reviewCount, setReviewCount] = useState(0);
   useEffect(() => {
-    if (user?.role !== "trainer") return;
+    if (user?.role !== "trainer" || ["/trainer", "/trainer/review"].includes(location.pathname)) return;
+    let active = true;
     api<{ workoutIds: number[] }>("/api/trainer/review-queue")
-      .then((res) => setReviewCount(res.workoutIds.length))
+      .then((res) => { if (active) setReviewCount(res.workoutIds.length); })
       .catch(() => undefined);
-  }, [user?.role, location.pathname]);
+    return () => { active = false; };
+  }, [user?.role, user?.id, location.pathname]);
 
   async function handleLogout() {
     await logout();
@@ -75,7 +80,8 @@ export function AppLayout() {
       <header className="app-topbar">
         <div className="app-topbar-inner">
           <NavLink to={user ? `/${user.role}` : "/"} className="app-logo" aria-label="Running Rehab — на главную">
-            <img src={logoImage} alt="" />
+            <img className="logo-light" src={logoImage} alt="" />
+            <img className="logo-dark" src={darkLogo} alt="" />
           </NavLink>
           {nav.length ? (
             <nav className="app-nav" aria-label="Разделы">
@@ -115,7 +121,9 @@ export function AppLayout() {
       <main className="app-content">
         {/* пока часть страницы догружается — спокойный скелет, шапка и вкладки остаются на месте */}
         <Suspense fallback={<div className="ds-screen" aria-busy="true"><div className="skeleton-block" style={{ height: 56, width: 220 }} /><div className="skeleton-block" style={{ height: 280, borderRadius: 16 }} /></div>}>
-          <Outlet />
+          <ReviewCountContext.Provider value={setReviewCount}>
+            <Outlet />
+          </ReviewCountContext.Provider>
         </Suspense>
       </main>
       {/* «назад» возвращает на то же место страницы, новая страница — сверху */}
