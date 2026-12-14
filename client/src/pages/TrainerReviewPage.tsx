@@ -2,6 +2,7 @@ import { useContext, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../api";
+import { lapDistanceColumn } from "../lap-distance";
 import { useToast } from "../components/ToastProvider";
 import { ReviewCountContext } from "../components/AppLayout";
 import { ReviewChart } from "../components/ReviewChart";
@@ -10,7 +11,6 @@ import { forgetApiCache, useApi } from "../hooks/useApi";
 import { clubDay, formatDuration, formatKm, formatPace } from "../lib";
 import type { WorkoutData } from "../types/workout";
 import {
-  formatLapDistance,
   formatLapTime,
   buildHrSummary,
   buildPaceSummary,
@@ -205,7 +205,7 @@ export function TrainerReviewPage() {
     : null;
   const hrSummary = hrZones ? buildHrSummary(hrZones) : null;
   const feeling = workout?.feeling;
-  const showMeters = lapRows.some((lap) => lap.distance_meters < 1000) && lapRows.every((lap) => lap.distance_meters < 10000);
+  const lapDistance = lapDistanceColumn(lapRows);
   const isLast = index === queue.length - 1;
 
   return (
@@ -358,11 +358,11 @@ export function TrainerReviewPage() {
                   <i className="cy-chev" aria-hidden="true" />
                 </button>
                 {lapsOpen ? (
-                  <table className="ds-laps" style={{ marginTop: 6 }}>
+                  <table className="ds-laps" data-mixed-distance={lapDistance.mixed || undefined} style={{ marginTop: 6 }}>
                     <thead>
                       <tr>
                         <th scope="col">#</th>
-                        <th scope="col">{showMeters ? "М" : "Км"}</th>
+                        <th scope="col">{lapDistance.header}</th>
                         <th scope="col">Время</th>
                         <th scope="col">Темп</th>
                         <th scope="col">ЧСС ср.</th>
@@ -372,7 +372,7 @@ export function TrainerReviewPage() {
                       {lapRows.map((lap, position) => (
                         <tr key={lap.id} className="is-work">
                           <td>{position + 1}</td>
-                          <td>{formatLapDistance(lap.distance_meters, showMeters)}</td>
+                          <td>{lapDistance.format(lap.distance_meters)}</td>
                           <td>{formatLapTime(lap.elapsed_time_seconds)}</td>
                           <td>
                             <span className="lap-pace">

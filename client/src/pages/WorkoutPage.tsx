@@ -3,6 +3,7 @@ import { DEFAULT_HR_ZONES, workoutZoneShares, type AthleteHrZones } from "../lib
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { api } from "../api";
+import { lapDistanceColumn } from "../lap-distance";
 import { isTelegramMiniApp } from "../telegram";
 import { useAuth } from "../components/AuthProvider";
 import { ResultForm } from "../components/Results";
@@ -35,14 +36,6 @@ function formatLapElevation(value: number | null | undefined) {
   }
 
   return rounded > 0 ? `+${rounded}` : `−${Math.abs(rounded)}`;
-}
-
-export function formatLapDistance(distanceMeters: number, meters: boolean) {
-  if (!Number.isFinite(distanceMeters) || distanceMeters <= 0) {
-    return "0.00";
-  }
-
-  return meters ? String(Math.round(distanceMeters)) : (distanceMeters / 1000).toFixed(2).replace(".", ",");
 }
 
 export function formatLapTime(seconds: number) {
@@ -779,7 +772,7 @@ export function WorkoutPage({ mode }: { mode: "trainer" | "athlete" }) {
   const visibleLaps = showingWork ? workLaps : data.laps;
   const personalZones = data.hr_zones ?? DEFAULT_HR_ZONES;
   const hrZones = heartRateZones(data.streams, personalZones);
-  const showMeters = visibleLaps.some((lap) => lap.distance_meters < 1000) && visibleLaps.every((lap) => lap.distance_meters < 10000);
+  const lapDistance = lapDistanceColumn(visibleLaps);
   const paceSummary = buildPaceSummary(data.laps, workLaps, data.structure);
   const hrSummary = hrZones ? buildHrSummary(hrZones) : null;
   const startDate = data.workout.start_date ? new Date(data.workout.start_date) : null;
@@ -965,11 +958,11 @@ export function WorkoutPage({ mode }: { mode: "trainer" | "athlete" }) {
           <p className="ds-sub">Сплиты восстановлены приближённо по исправленной сводке тренировки.</p>
         ) : null}
         {visibleLaps.length ? (
-          <table className="ds-laps" aria-label="Отрезки">
+          <table className="ds-laps" data-mixed-distance={lapDistance.mixed || undefined} aria-label="Отрезки">
             <thead>
               <tr>
                 <th scope="col">#</th>
-                <th scope="col">{showMeters ? "М" : "Км"}</th>
+                <th scope="col">{lapDistance.header}</th>
                 <th scope="col">Время</th>
                 <th scope="col">Темп</th>
                 <th scope="col">Пульс</th>
@@ -981,7 +974,7 @@ export function WorkoutPage({ mode }: { mode: "trainer" | "athlete" }) {
                 <tr key={lap.id} className={workLapIds.has(lap.id) ? "is-work" : undefined}>
                   {/* в «Рабочих» отрезки нумеруются подряд, как подписи над графиком */}
                   <td>{index + 1}</td>
-                  <td>{formatLapDistance(lap.distance_meters, showMeters)}</td>
+                  <td>{lapDistance.format(lap.distance_meters)}</td>
                   <td>
                     {/* серия по времени (манеж без GPS) — выделяем время движения отрезка, а не темп */}
                     {timedLapIds.has(lap.id) ? (

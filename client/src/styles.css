@@ -4522,6 +4522,15 @@ button.ds-li.fit-row:disabled { cursor: default; }
 .ds-laps th:nth-child(5), .ds-laps td:nth-child(5) { width: 16%; }
 .ds-laps th, .ds-laps td { white-space: nowrap; }
 .ds-laps td:nth-child(4) .lap-pace { min-width: 0; width: 100%; max-width: 64px; }
+/* Для смешанных отрезков на телефоне оставляем место под «км» и «м». */
+@media (max-width: 480px) {
+  .ds-laps[data-mixed-distance] { table-layout: auto; }
+  .ds-laps[data-mixed-distance] :is(th, td) { width: auto; padding-inline: 3px; }
+}
+@media (max-width: 359px) {
+  .ds-laps { width: calc(100% + 16px); margin-inline: -8px; table-layout: auto; }
+  .ds-laps tr :is(th, td):not(:last-child) { width: auto; padding-inline: 2px; }
+}
 .workout-club .wc-reply { align-self: flex-start; margin-left: -6px; }
 
 /* Тепловая карта группы v2: сплошная таблица */
