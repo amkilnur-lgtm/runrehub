@@ -16,6 +16,7 @@ import {
   connectIntervalsAccount,
   disconnectIntervalsAccount,
   forceIntervalsAccountRefresh,
+  getIntervalsAccountCredentials,
   normalizeIcuAthleteId,
   setIntervalsAccountCredentials,
   syncIntervalsLatestActivities,
@@ -27,8 +28,7 @@ import {
   getMonthlyReportMonthStartForDate,
   getWeeklyTelegramPreview,
   getWeeklyReportWeekStartForDate,
-  sendAthleteMonthlyTelegramReport,
-  sendAthleteWeeklyTelegramReport,
+  prepareAthleteTelegramReport,
   sendMonthlyTelegramTestMessages,
   sendTelegramTestMessage,
   sendWeeklyTelegramTestMessages
@@ -73,7 +73,8 @@ const monthlyTelegramTestSchema = z.object({
   monthDate: z.string().trim().min(7).max(32)
 });
 
-const athleteWeeklyReportSchema = z.object({
+const athleteReportSchema = z.object({
+  revision: z.string().length(64).optional(),
   period: z.enum(["current", "previous"])
 });
 
@@ -170,6 +171,17 @@ export async function adminRoutes(app: FastifyInstance) {
     const body = z.object({ chats: z.string().max(500) }).parse(request.body);
     const saved = await setAuthorizedTelegramChats(body.chats);
     return { ok: true, telegramChats: saved.join(", ") };
+  });
+
+  // Показать сохранённые логин-пароль от intervals.icu (по галочке в админке)
+  app.get("/api/admin/athletes/:id/intervals/account", { preHandler: requireAuth }, async (request, reply) => {
+    requireRole(request, ["admin"]);
+    const athleteUserId = parseInt((request.params as { id: string }).id, 10);
+    const credentials = await getIntervalsAccountCredentials(athleteUserId);
+    if (!credentials) {
+      return reply.code(404).send({ message: "Логин-пароль от intervals.icu не сохранён" });
+    }
+    return credentials;
   });
 
   // Сохранить логин-пароль от аккаунта intervals.icu (для форс-синка)
@@ -492,97 +504,44 @@ export async function adminRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
-  app.post(
-    "/api/admin/athletes/:id/telegram/weekly-send",
-    { preHandler: requireAuth },
-    async (request, reply) => {
-      requireRole(request, ["admin"]);
-
-      if (!isTelegramConfigured()) {
-        return reply.code(400).send({ message: "Telegram bot is not configured" });
-      }
-
-      const params = request.params as { id: string };
-      const athleteId = parseInt(params.id, 10);
-      const body = athleteWeeklyReportSchema.parse(request.body);
-
-      try {
-        const result = await sendAthleteWeeklyTelegramReport(athleteId, body.period);
-        return {
-          ok: true,
-          athleteName: result.athleteName,
-          coachName: result.coachName,
-          weekStart: result.weekStart
-        };
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "Unknown error";
-
-        if (message === "ATHLETE_NOT_FOUND") {
-          return reply.code(404).send({ message: "Athlete not found" });
+  for (const kind of ["weekly", "monthly"] as const) {
+    for (const action of ["preview", "send"] as const) {
+      app.post(
+        `/api/admin/athletes/:id/telegram/${kind}-${action}`,
+        { preHandler: requireAuth },
+        async (request, reply) => {
+          requireRole(request, ["admin"]);
+          const { id } = z.object({ id: z.coerce.number().int().positive() }).parse(request.params);
+          const body = athleteReportSchema.parse(request.body);
+          try {
+            const { preview, send } = await prepareAthleteTelegramReport(id, kind, body.period);
+            if (action === "preview") return preview;
+            if (body.revision !== preview.revision) {
+              return reply.code(409).send({ message: "Обновите предпросмотр перед отправкой" });
+            }
+            if (!preview.canSend || !preview.report) {
+              return reply.code(400).send({ message: "Проверьте настройки Telegram и наличие тренировок" });
+            }
+            await send();
+            return {
+              ok: true,
+              athleteName: preview.report.athleteName,
+              coachName: preview.coachName,
+              [kind === "weekly" ? "weekStart" : "monthStart"]: preview.start
+            };
+          } catch (error) {
+            if (error instanceof Error && error.message === "ATHLETE_NOT_FOUND") {
+              return reply.code(404).send({ message: "Спортсмен не найден" });
+            }
+            if (error instanceof Error && error.message === "ATHLETE_COACH_NOT_FOUND") {
+              return reply.code(400).send({ message: "Спортсмену ещё не назначили тренера" });
+            }
+            throw error;
+          }
         }
-
-        if (message === "ATHLETE_COACH_NOT_FOUND") {
-          return reply.code(400).send({ message: "Athlete has no coach" });
-        }
-
-        if (message === "TELEGRAM_CHAT_ID_EMPTY") {
-          return reply.code(400).send({ message: "Coach Telegram chat id is empty" });
-        }
-
-        if (message === "WEEKLY_REPORT_NOT_FOUND") {
-          return reply.code(400).send({ message: "No workouts for the selected week" });
-        }
-
-        throw error;
-      }
+      );
     }
-  );
-
-  app.post(
-    "/api/admin/athletes/:id/telegram/monthly-send",
-    { preHandler: requireAuth },
-    async (request, reply) => {
-      requireRole(request, ["admin"]);
-
-      if (!isTelegramConfigured()) {
-        return reply.code(400).send({ message: "Telegram bot is not configured" });
-      }
-
-      const params = request.params as { id: string };
-      const athleteId = parseInt(params.id, 10);
-      const body = athleteWeeklyReportSchema.parse(request.body);
-
-      try {
-        const result = await sendAthleteMonthlyTelegramReport(athleteId, body.period);
-        return {
-          ok: true,
-          athleteName: result.athleteName,
-          coachName: result.coachName,
-          monthStart: result.monthStart
-        };
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "Unknown error";
-
-        if (message === "ATHLETE_NOT_FOUND") {
-          return reply.code(404).send({ message: "Athlete not found" });
-        }
-
-        if (message === "ATHLETE_COACH_NOT_FOUND") {
-          return reply.code(400).send({ message: "Athlete has no coach" });
-        }
-
-        if (message === "TELEGRAM_CHAT_ID_EMPTY") {
-          return reply.code(400).send({ message: "Coach Telegram chat id is empty" });
-        }
-
-        if (message === "MONTHLY_REPORT_NOT_FOUND") {
-          return reply.code(400).send({ message: "No workouts for the selected month" });
-        }
-
-        throw error;
-      }
-    }
-  );
+  }
 
   app.post(
     "/api/admin/trainers/:id/telegram/weekly-preview",

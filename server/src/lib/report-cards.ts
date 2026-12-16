@@ -66,8 +66,9 @@ function h(type: string, props: Record<string, unknown> | null, ...children: Chi
   const list = children.filter((child): child is Node | string => Boolean(child));
   // satori требует явный display у div с несколькими детьми — ставим flex по умолчанию
   const style = props?.style as Record<string, unknown> | undefined;
+  // Размеры карточек включают внутренние отступы. С Satori 0.65 это задаём явно.
   const nextProps =
-    type === "div" && !style?.display ? { ...props, style: { display: "flex", ...style } } : props;
+    type === "div" && !style?.display ? { ...props, style: { display: "flex", boxSizing: "border-box", ...style } } : props;
   return {
     type,
     props: { ...nextProps, children: list.length === 1 ? list[0] : list }

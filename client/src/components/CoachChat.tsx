@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
+import { useTelegramDraft } from "../hooks/useTelegramDraft";
 import { api } from "../api";
 import { useAuth } from "./AuthProvider";
 import { useToast } from "./ToastProvider";
@@ -55,6 +56,7 @@ export function CoachChat({
   const [messages, setMessages] = useState<WorkoutCommentItem[] | null>(null);
   const [text, setText] = useState(initialText ?? "");
   const pending = useRef(false);
+  useTelegramDraft(Boolean(text.trim()));
   const [sending, setSending] = useState(false);
   const [picked, setPicked] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
@@ -196,13 +198,14 @@ export function CoachChat({
       <div className={text.trim() ? "chat-compose has-text" : "chat-compose"}>
         <textarea
           ref={inputRef}
+          readOnly={sending}
           value={text}
           rows={1}
           maxLength={1000}
           placeholder={placeholder}
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey) {
+            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();
               void send();
             }

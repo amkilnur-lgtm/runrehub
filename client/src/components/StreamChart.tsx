@@ -274,7 +274,13 @@ export function StreamChart({
                 aria-hidden="true"
               />
             ) : null}
-            <svg viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`} className="chart-svg" preserveAspectRatio="none">
+            <svg
+              role="img"
+              aria-label={`${title}. ${model.summaryLeftLabel} ${model.summaryLeft}. ${model.summaryRightLabel} ${model.summaryRight}. ${summary ?? ""}`}
+              viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
+              className="chart-svg"
+              preserveAspectRatio="none"
+            >
               {/* тонкая линия без заливки (client/DESIGN.md → «Графики») */}
               <path
                 d={model.linePath}

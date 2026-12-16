@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useBlocker, useLocation, useNavigate } from "react-router-dom";
 
-import { getTelegramWebApp, isTelegramMiniApp } from "../telegram";
+import { getTelegramWebApp, hasTelegramDraft, isTelegramMiniApp } from "../telegram";
 
 const EDGE_PX = 28; // жест начинается у левого края экрана
 const TRIGGER_PX = 72; // столько надо протянуть вправо, чтобы уйти назад
@@ -19,20 +19,34 @@ export function NavGestures({ home }: { home: string }) {
   const location = useLocation();
   const [pull, setPull] = useState(0);
   const pullRef = useRef(0);
+  const [app, setApp] = useState(getTelegramWebApp);
+
+  useBlocker(({ currentLocation, nextLocation }) =>
+    currentLocation.pathname !== nextLocation.pathname && hasTelegramDraft() &&
+    !window.confirm("Уйти со страницы? Неотправленное сообщение будет потеряно.")
+  );
+
+  useEffect(() => {
+    if (!isTelegramMiniApp) return;
+    const ready = () => setApp(getTelegramWebApp());
+    window.addEventListener("rr-telegram-ready", ready);
+    ready();
+    return () => window.removeEventListener("rr-telegram-ready", ready);
+  }, []);
 
   useEffect(() => {
     if (!isTelegramMiniApp) return undefined;
-    const backButton = getTelegramWebApp()?.BackButton;
+    const backButton = app?.BackButton;
     if (!backButton) return undefined;
-    const goBack = () => navigate(-1);
-    if (canGoBack() && location.pathname !== home) {
+    const goBack = () => canGoBack() ? navigate(-1) : navigate(home, { replace: true });
+    if (location.pathname !== home) {
       backButton.show();
       backButton.onClick(goBack);
     } else {
       backButton.hide();
     }
     return () => backButton.offClick(goBack);
-  }, [location.key, location.pathname, home, navigate]);
+  }, [app, location.key, location.pathname, home, navigate]);
 
   useEffect(() => {
     if (!isTelegramMiniApp) return undefined;
@@ -41,7 +55,7 @@ export function NavGestures({ home }: { home: string }) {
     let tracking = false;
     const onStart = (event: TouchEvent) => {
       const touch = event.touches[0];
-      tracking = Boolean(touch && touch.clientX <= EDGE_PX && canGoBack());
+      tracking = Boolean(touch && touch.clientX <= EDGE_PX && location.pathname !== home);
       if (tracking && touch) {
         startX = touch.clientX;
         startY = touch.clientY;
@@ -64,7 +78,8 @@ export function NavGestures({ home }: { home: string }) {
     const onEnd = () => {
       if (tracking && pullRef.current >= TRIGGER_PX) {
         getTelegramWebApp()?.HapticFeedback?.impactOccurred("light");
-        navigate(-1);
+        if (canGoBack()) navigate(-1);
+        else navigate(home, { replace: true });
       }
       tracking = false;
       pullRef.current = 0;
@@ -80,7 +95,7 @@ export function NavGestures({ home }: { home: string }) {
       window.removeEventListener("touchend", onEnd);
       window.removeEventListener("touchcancel", onEnd);
     };
-  }, [navigate]);
+  }, [home, location.pathname, navigate]);
 
   if (!pull) return null;
   const progress = Math.min(pull / TRIGGER_PX, 1);

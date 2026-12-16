@@ -5,6 +5,7 @@ import Fastify from "fastify";
 import jwt from "@fastify/jwt";
 import cookie from "@fastify/cookie";
 import { pool, ensureSchema } from "../server/dist/lib/db.js";
+import { adminRoutes } from "../server/dist/routes/admin.js";
 import { authRoutes } from "../server/dist/routes/auth.js";
 import { trainerRoutes } from "../server/dist/routes/trainer.js";
 import { athleteRoutes } from "../server/dist/routes/athlete.js";
@@ -316,6 +317,30 @@ async function longPeriod() {
   console.log("PASS period includes all 301 runs without losing the last kilometre");
 }
 
+async function athleteReportPreview() {
+  // При запуске сразу после полуночи обе импортированные пробежки могут оказаться в прошлом периоде.
+  await q("update workouts set start_date=now() where source_activity_id='run2'");
+  const admin = (await q("select id from users where role='admin'"))[0].id;
+  const before = calls.length;
+  const path = "/api/admin/athletes/21/telegram/";
+  const body = { period: "current" };
+  for (const kind of ["weekly", "monthly"]) {
+    const preview = await api(admin, path + kind + "-preview", "POST", body);
+    assert.equal(preview.coachName, "Тренер");
+    assert.ok(preview.report.workoutCount > 0);
+    assert.equal(preview.canSend, true);
+    assert.equal(calls.length, before);
+    await q("update users set telegram_chat_id='333' where id=11");
+    await api(admin, path + kind + "-send", "POST", { ...body, revision: preview.revision }, 409);
+    await q("update users set telegram_chat_id='111' where id=11");
+    assert.equal(calls.length, before);
+  }
+  const { revision } = await api(admin, path + "weekly-preview", "POST", body);
+  await api(admin, path + "weekly-send", "POST", { ...body, revision });
+  assert.deepEqual(calls.slice(before), [["sendPhoto", "111"]]);
+  console.log("PASS preview sends nothing, changed chat blocks delivery, confirmed report goes to mock coach");
+}
+
 async function review(id) {
   const queued = async () => (await api(11, "/api/trainer/review-queue")).workoutIds.includes(id);
   const comment = (who, channel) => api(who, "/api/" + (who === 11 ? "trainer" : "athlete") +
@@ -344,7 +369,7 @@ try {
   await ensureSchema();
   await app.register(cookie);
   await app.register(jwt, { secret: process.env.JWT_SECRET });
-  for (const routes of [authRoutes, trainerRoutes, athleteRoutes]) await app.register(routes);
+  for (const routes of [authRoutes, trainerRoutes, athleteRoutes, adminRoutes]) await app.register(routes);
   await q(`insert into users(id,username,full_name,role,password_hash,telegram_notifications_enabled,telegram_chat_id)
     values (11,'coach','Тренер','trainer','test',true,'111'),(12,'other','Другой','trainer','test',false,'222')`);
   await q(`insert into users(id,username,full_name,role,password_hash,coach_id)
@@ -352,6 +377,7 @@ try {
   await privacy();
   const id = await importRuns();
   await notifications(id);
+  await athleteReportPreview();
   await review(id);
   await zones(id);
   await calendar();

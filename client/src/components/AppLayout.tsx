@@ -1,3 +1,4 @@
+import { isTelegramMiniApp } from "../telegram";
 import { createContext, Suspense, useEffect, useState } from "react";
 import { NavLink, Outlet, ScrollRestoration, useLocation, useNavigate } from "react-router-dom";
 
@@ -106,7 +107,7 @@ export function AppLayout() {
               </NavLink>
             ) : (
               <>
-                <ThemeToggle />
+                {!isTelegramMiniApp && <ThemeToggle />}
                 <button type="button" className="icon-button" onClick={handleLogout} aria-label="Выйти" title="Выйти">
                   <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
                     <path d="M10 4H5v16h5M13 8l4 4-4 4M9 12h8" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />

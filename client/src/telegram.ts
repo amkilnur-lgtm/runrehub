@@ -6,6 +6,11 @@ const TELEGRAM_SCRIPT_URL = "https://telegram.org/js/telegram-web-app.js";
 
 type TelegramWebApp = {
   ready: () => void;
+  colorScheme?: "dark" | "light";
+  onEvent?: (event: "themeChanged" | "viewportChanged", callback: () => void) => void;
+  viewportHeight?: number;
+  enableClosingConfirmation?: () => void;
+  disableClosingConfirmation?: () => void;
   expand: () => void;
   isVersionAtLeast?: (version: string) => boolean;
   shareToStory?: (mediaUrl: string, params?: { text?: string }) => void;
@@ -42,6 +47,25 @@ function readInitData(): string | null {
 export const telegramInitData = readInitData();
 export const isTelegramMiniApp = Boolean(telegramInitData);
 
+let drafts = 0;
+export function hasTelegramDraft() {
+  return drafts > 0;
+}
+
+function syncClosingConfirmation() {
+  const app = getTelegramWebApp();
+  if (!app?.isVersionAtLeast?.("6.2")) return;
+  if (drafts) app.enableClosingConfirmation?.();
+  else app.disableClosingConfirmation?.();
+}
+
+export function registerTelegramDraft() {
+  if (++drafts === 1) syncClosingConfirmation();
+  return () => {
+    if (--drafts === 0) syncClosingConfirmation();
+  };
+}
+
 // Запуск по ссылке t.me/<бот>?startapp=trainer_workouts_12 (кнопки бота в группе):
 // Telegram открывает главную мини-аппа, а нужная страница — в start_param. Переходим
 // до создания роутера; чужой раздел дальше сам заменит RequireRole.
@@ -68,6 +92,28 @@ if (isTelegramMiniApp) {
     const webApp = getTelegramWebApp();
     webApp?.ready();
     webApp?.expand();
+    if (!webApp) return;
+    const applyTheme = () => {
+      if (webApp.colorScheme) document.documentElement.dataset.theme = webApp.colorScheme;
+    };
+    applyTheme();
+    webApp.onEvent?.("themeChanged", applyTheme);
+    // В разных клиентах клавиатура меняет либо окно, либо только видимую область.
+    let fullHeight = window.innerHeight;
+    const syncViewport = () => {
+      const height = Math.min(window.visualViewport?.height ?? innerHeight, webApp.viewportHeight || innerHeight);
+      const editing = document.activeElement?.matches("textarea, input, [contenteditable=true]");
+      if (!editing) fullHeight = innerHeight;
+      document.documentElement.classList.toggle("tg-keyboard", Boolean(editing && fullHeight - height > 120));
+    };
+    webApp.onEvent?.("viewportChanged", syncViewport);
+    window.visualViewport?.addEventListener("resize", syncViewport);
+    window.addEventListener("resize", syncViewport);
+    document.addEventListener("focusin", syncViewport);
+    document.addEventListener("focusout", syncViewport);
+    syncViewport();
+    syncClosingConfirmation();
+    window.dispatchEvent(new Event("rr-telegram-ready"));
     // иначе свайп вниз у верха страницы тянет и закрывает мини-апп вместо прокрутки;
     // закрыть по-прежнему можно свайпом за шапку Telegram или кнопкой «Закрыть»
     if (webApp?.isVersionAtLeast?.("7.7")) webApp.disableVerticalSwipes?.();

@@ -20,6 +20,7 @@ import { BirthdayDialog } from "../components/BirthdayDialog";
 import { UserAvatar } from "../components/UserAvatar";
 import { forgetApiCache, useApi } from "../hooks/useApi";
 import {
+  clubDay,
   formatAgo,
   formatDuration,
   formatKm,
@@ -68,7 +69,7 @@ type State = {
     ramp7: number;
     zone: "fresh" | "neutral" | "productive" | "overload";
   } | null;
-  feelings: { hard: number; pain: number; marked: number };
+  feelings: { hard: number; pain: number; marked: number; runs: Array<{ id: number; name: string; date: string; effort: string | null; pain: string | null }> };
   note: string;
   next_start_days: number | null;
   fitness_series: { date: string; ctl: number; atl: number; tsb: number }[];
@@ -389,7 +390,7 @@ function CyclesBlock({
     `/api/trainer/athletes/${athleteId}/cycles?level=${level}`,
   );
   const cycles = data && data.level === level ? data : null;
-  const today = (new Date().getDay() + 6) % 7;
+  const today = (clubDay().getDay() + 6) % 7;
   const max = cycles
     ? Math.max(...cycles.bars.map((bar) => bar.distance_meters), 1)
     : 1;
@@ -399,11 +400,10 @@ function CyclesBlock({
 
   const title = (() => {
     if (!cycles) return "";
-    const first = new Date(cycles.bars[0]!.start);
-    const lastStart = new Date(cycles.bars[cycles.bars.length - 1]!.start);
-    const end = new Date(
-      lastStart.getTime() + (level === "week" ? 0 : 6) * 86_400_000,
-    );
+    const first = clubDay(cycles.bars[0]!.start);
+    const lastStart = clubDay(cycles.bars[cycles.bars.length - 1]!.start);
+    const end = new Date(lastStart);
+    if (level !== "week") end.setDate(end.getDate() + 6);
     const range =
       first.getMonth() === end.getMonth()
         ? `${first.getDate()}–${end.getDate()} ${MONTHS[end.getMonth()]}`
@@ -529,7 +529,7 @@ function CyclesBlock({
           </div>
           <div className={`cy-axis is-${level}`} aria-hidden="true">
             {cycles.bars.map((bar, index) => {
-              const start = new Date(bar.start);
+              const start = clubDay(bar.start);
               let label = "";
               if (level === "week") label = DAYS[index]!;
               else if (level === "blocks")
@@ -781,7 +781,7 @@ function FitnessChart({ series }: { series: State["fitness_series"] }) {
         );
       })}
       <text x={4} y={tsbTop + tsbH + 15} className="fit-cap">
-        {label(new Date(series[0]!.date))}
+        {label(clubDay(series[0]!.date))}
       </text>
       <text
         x={W / 2}
@@ -789,7 +789,7 @@ function FitnessChart({ series }: { series: State["fitness_series"] }) {
         className="fit-cap"
         textAnchor="middle"
       >
-        {label(new Date(series[Math.floor(n / 2)]!.date))}
+        {label(clubDay(series[Math.floor(n / 2)]!.date))}
       </text>
       <text
         x={W - 4}
@@ -929,7 +929,8 @@ export function TrainerAthletePage() {
   const navigate = useNavigate();
   const athleteId = Number(params.id);
   // из тепловой карты приходят с ?cycle=blocks — открываем циклы на этом уровне
-  const [search] = useSearchParams();
+  const [search, setSearch] = useSearchParams();
+  const showFeelings = search.get("feelings") === "1";
   const cycleParam = search.get("cycle");
   const initialCycle: CycleLevel =
     cycleParam === "blocks" || cycleParam === "season" ? cycleParam : "week";
@@ -1062,7 +1063,13 @@ export function TrainerAthletePage() {
           <span>видите только вы</span>
         </div>
         <div className="ds-list fit-state">
-          <div className="ds-li">
+          <button type="button" className="ds-li fit-row" disabled={!feelings?.runs?.length}
+            aria-expanded={showFeelings} onClick={() => {
+              const next = new URLSearchParams(search);
+              if (showFeelings) next.delete("feelings");
+              else next.set("feelings", "1");
+              setSearch(next, { replace: true, preventScrollReset: true });
+            }}>
             <div className="ds-m">
               <b>Самочувствие</b>
               <span>
@@ -1079,7 +1086,19 @@ export function TrainerAthletePage() {
             {feelings && (feelings.hard || feelings.pain) ? (
               <span className="ds-pill ds-pill-warn">внимание</span>
             ) : null}
-          </div>
+            {feelings?.runs?.length ? <span aria-hidden="true">{showFeelings ? "−" : "+"}</span> : null}
+          </button>
+          {showFeelings && feelings?.runs?.map(run => (
+            <Link key={run.id} className="ds-li feeling-run" to={`/trainer/workouts/${run.id}`}>
+              <div className="ds-m">
+                <b>{run.name}</b>
+                <span>{[new Date(run.date).toLocaleDateString("ru-RU", { day: "numeric", month: "short", timeZone: "Asia/Yekaterinburg" }),
+                  run.effort === "hard" ? "тяжело" : run.effort === "easy" ? "легко" : run.effort ? "нормально" : null,
+                  run.pain === "light" ? "лёгкая боль" : run.pain ? "ничего не болит" : null].filter(Boolean).join(" · ")}</span>
+              </div>
+              <span aria-hidden="true">›</span>
+            </Link>
+          ))}
           <button
             type="button"
             className="ds-li fit-row"

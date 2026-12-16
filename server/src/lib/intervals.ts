@@ -316,6 +316,21 @@ export async function setIntervalsAccountCredentials(userId: number, email: stri
   );
 }
 
+// Расшифрованные логин-пароль — для админки (показать по галочке).
+export async function getIntervalsAccountCredentials(userId: number) {
+  const { rows } = await pool.query(
+    `select icu_athlete_id, icu_email, icu_password from intervals_connections where user_id = $1`,
+    [userId]
+  );
+  const conn = rows[0];
+  if (!conn?.icu_email || !conn?.icu_password) return null;
+  return {
+    athleteId: conn.icu_athlete_id as string | null,
+    email: conn.icu_email as string,
+    password: decryptToken(conn.icu_password)
+  };
+}
+
 export type IntervalsForceResult =
   | { forced: true }
   | { forced: false; reason: "no_credentials" | "login_failed" | "sync_failed"; detail?: string };

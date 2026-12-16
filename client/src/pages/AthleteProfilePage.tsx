@@ -353,6 +353,7 @@ export function AthleteProfilePage() {
           )}
           {weeks.some((meters) => meters > 0) ? (
             <>
+              <div className="ds-sub">Километраж за {weeks.length} недель</div>
               <div
                 className="runs-vol"
                 role="img"

@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
+import { useTelegramDraft } from "../hooks/useTelegramDraft";
 import { api } from "../api";
 import { useToast } from "./ToastProvider";
 import { UserAvatar } from "./UserAvatar";
@@ -40,10 +41,16 @@ export function WorkoutComments({ workoutId, viewer, onCountChange, collapsed = 
   const base = viewer === "trainer" ? "/api/trainer" : "/api/athlete";
   const [comments, setComments] = useState<WorkoutCommentItem[] | null>(null);
   const [text, setText] = useState(initialText ?? "");
+  const pending = useRef(false);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useTelegramDraft(Boolean(text.trim()));
   const [sending, setSending] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
+    setFailed(false);
+    setComments(null);
     api<{ comments: WorkoutCommentItem[] }>(`${base}/workouts/${workoutId}/comments?channel=${channel}`)
       .then((data) => {
         if (!cancelled) {
@@ -53,7 +60,7 @@ export function WorkoutComments({ workoutId, viewer, onCountChange, collapsed = 
       })
       .catch(() => {
         if (!cancelled) {
-          setComments([]);
+          setFailed(true);
         }
       });
     return () => {
@@ -61,13 +68,14 @@ export function WorkoutComments({ workoutId, viewer, onCountChange, collapsed = 
     };
     // onCountChange намеренно вне зависимостей: перезагружаем только по тренировке
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [base, workoutId]);
+  }, [base, workoutId, channel, attempt]);
 
   async function send() {
     const body = text.trim();
-    if (!body || sending) {
+    if (!body || comments === null || pending.current) {
       return;
     }
+    pending.current = true;
     setSending(true);
     try {
       const res = await api<{ ok: true; comments: WorkoutCommentItem[] }>(
@@ -81,6 +89,7 @@ export function WorkoutComments({ workoutId, viewer, onCountChange, collapsed = 
     } catch (err) {
       showToast("error", err instanceof Error ? err.message : "Не удалось отправить комментарий");
     } finally {
+      pending.current = false;
       setSending(false);
     }
   }
@@ -103,7 +112,11 @@ export function WorkoutComments({ workoutId, viewer, onCountChange, collapsed = 
 
   return (
     <div className="wc">
-      {comments === null ? (
+      {failed ? (
+        <button type="button" className="ds-btn" onClick={() => setAttempt((n) => n + 1)}>
+          Не удалось загрузить комментарии. Повторить
+        </button>
+      ) : comments === null ? (
         collapsed ? null : <div className="muted wc-loading">Загрузка комментариев…</div>
       ) : comments.length === 0 ? (
         collapsed ? null : <div className="muted wc-empty">Пока нет комментариев — будь первым.</div>
@@ -147,6 +160,7 @@ export function WorkoutComments({ workoutId, viewer, onCountChange, collapsed = 
       {composerOpen ? (
       <div className="wc-compose">
         <textarea
+          readOnly={sending}
           value={text}
           rows={1}
           maxLength={1000}
@@ -154,7 +168,7 @@ export function WorkoutComments({ workoutId, viewer, onCountChange, collapsed = 
           autoFocus={collapsed}
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey) {
+            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();
               void send();
             }
@@ -163,7 +177,7 @@ export function WorkoutComments({ workoutId, viewer, onCountChange, collapsed = 
         <button
           type="button"
           className="primary-button wc-send"
-          disabled={sending || !text.trim()}
+          disabled={comments === null || sending || !text.trim()}
           onClick={() => void send()}
         >
           {sending ? "…" : "Отправить"}

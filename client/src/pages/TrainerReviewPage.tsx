@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { api } from "../api";
 import { lapDistanceColumn } from "../lap-distance";
 import { useToast } from "../components/ToastProvider";
+import { useTelegramDraft } from "../hooks/useTelegramDraft";
 import { ReviewCountContext } from "../components/AppLayout";
 import { ReviewChart } from "../components/ReviewChart";
 import { UserAvatar } from "../components/UserAvatar";
@@ -86,11 +87,14 @@ export function TrainerReviewPage() {
 
   const athleteReply = currentId ? (replies.get(currentId) ?? null) : null;
 
+  const initialComment = athleteReply ? "" : (workout?.workout.coach_comment ?? "");
+  const hasDraft = Boolean(comment.trim() && comment.trim() !== initialComment.trim());
+  useTelegramDraft(hasDraft);
   const previous = athleteReply?.previousMessage?.trim() || workout?.workout.coach_comment?.trim();
 
   useEffect(() => {
     setLapsOpen(true);
-    setComment(athleteReply ? "" : (workout?.workout.coach_comment ?? ""));
+    setComment(initialComment);
   }, [workout?.workout.id]);
 
   async function send() {
@@ -125,6 +129,7 @@ export function TrainerReviewPage() {
 
   async function skip() {
     if (!currentId || actionPending.current) return;
+    if (hasDraft && !window.confirm("Пропустить тренировку и удалить неотправленный текст?")) return;
     actionPending.current = true;
     setSkipping(true);
     try {
@@ -408,6 +413,7 @@ export function TrainerReviewPage() {
                   : "Сообщение спортсмену"}
               </span>
               <textarea
+                readOnly={sending || skipping}
                 value={comment}
                 onChange={(event) => setComment(event.target.value)}
                 placeholder="Что получилось, что поправить в следующий раз"

@@ -1,3 +1,4 @@
+import { FirstRun, type WatchStatus } from "../components/FirstRun";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -20,6 +21,7 @@ type WorkoutRow = {
 };
 
 type RunsData = {
+  athlete: WatchStatus;
   highlights: { weekStarts: string[]; weeklyDistances: number[] } | null;
   workouts: WorkoutRow[];
   nextCursor: { beforeDate: string; beforeId: number } | null;
@@ -74,7 +76,7 @@ let savedPages: { generation: number; firstId: number | null; items: WorkoutRow[
 export function AthleteRunsPage() {
   const generation = sessionGeneration();
   const rememberedExtra = savedPages?.generation === generation ? savedPages : null;
-  const { data, loading, error } = useApi<RunsData>("/api/athlete/dashboard");
+  const { data, loading, error, refresh } = useApi<RunsData>("/api/athlete/dashboard");
   const [extra, setExtra] = useState<WorkoutRow[]>(() => rememberedExtra?.items ?? []);
   const [cursor, setCursor] = useState<RunsData["nextCursor"]>(() => rememberedExtra?.cursor ?? null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -145,6 +147,13 @@ export function AthleteRunsPage() {
         <p className="ds-sub">{error || "Не удалось загрузить пробежки"}</p>
       </section>
     );
+  }
+
+  if (!data.workouts.length) {
+    return <div className="ds-screen">
+      <h1 className="ds-title">Пробежки</h1>
+      <FirstRun status={data.athlete} refresh={refresh} />
+    </div>;
   }
 
   const weeks = data.highlights?.weeklyDistances ?? [];

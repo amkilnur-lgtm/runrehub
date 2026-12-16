@@ -1,3 +1,4 @@
+import { FirstRun, type WatchStatus } from "../components/FirstRun";
 import { Link } from "react-router-dom";
 
 import { useAuth } from "../components/AuthProvider";
@@ -35,7 +36,7 @@ type Highlights = {
 };
 
 type AthleteDashboardData = {
-  athlete: { id: number; full_name: string; connected_at: string | null };
+  athlete: WatchStatus & { id: number; full_name: string };
   highlights: Highlights | null;
   monthSummary: MonthSummary | null;
   stats: Record<"week", { distance_meters: number; workout_count: number }>;
@@ -270,7 +271,7 @@ export function Chevron() {
 
 export function AthleteDashboardPage() {
   const { user } = useAuth();
-  const { data, loading, error } = useApi<AthleteDashboardData>("/api/athlete/dashboard");
+  const { data, loading, error, refresh } = useApi<AthleteDashboardData>("/api/athlete/dashboard");
 
   if (loading) {
     return (
@@ -287,6 +288,7 @@ export function AthleteDashboardPage() {
       <section className="ds-block ds-pad">
         <h2 className="ds-title" style={{ fontSize: 20 }}>Не удалось загрузить кабинет</h2>
         <p className="ds-sub">{error || "Попробуйте обновить страницу."}</p>
+        <button type="button" className="ds-link" onClick={refresh}>Повторить</button>
       </section>
     );
   }
@@ -302,28 +304,18 @@ export function AthleteDashboardPage() {
     <div className="ds-screen">
       <h1 className="ds-title">Привет, {firstName}</h1>
 
+      {!latest && <FirstRun status={data.athlete} refresh={refresh} />}
       {latestIsFresh ? latestBlock : null}
 
-      {highlights ? <WeekBlock highlights={highlights} weekMeters={data.stats.week.distance_meters} /> : null}
+      {latest && highlights ? <WeekBlock highlights={highlights} weekMeters={data.stats.week.distance_meters} /> : null}
 
       {data.monthSummary ? <MonthSummaryBlock summary={data.monthSummary} /> : null}
 
-      {highlights ? <RegularityBlock highlights={highlights} /> : null}
+      {latest && highlights ? <RegularityBlock highlights={highlights} /> : null}
 
       {!latestIsFresh ? latestBlock : null}
 
       {highlights?.nextStart ? <NextStartRow start={highlights.nextStart} /> : null}
-
-      {!latest ? (
-        <section className="ds-block ds-pad">
-          <b style={{ fontSize: 17 }}>Пока нет пробежек</b>
-          <p className="ds-sub">
-            {data.athlete.connected_at
-              ? "Пробежки появятся сами после следующей синхронизации с часами."
-              : "Попросите администратора подключить intervals.icu — тренировки будут подтягиваться с часов сами."}
-          </p>
-        </section>
-      ) : null}
 
       {/* последним блоком — «В клубе»: поддержка без сравнения (отчёт «Личный профиль и здоровье») */}
       <ClubEvents />

@@ -3,7 +3,7 @@ import { FormEvent, Fragment, useEffect, useState } from "react";
 import { api } from "../api";
 import { useToast } from "../components/ToastProvider";
 import { useApi } from "../hooks/useApi";
-import { formatDate } from "../lib";
+const clubDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Yekaterinburg" });
 
 type AdminTab = "users" | "sync" | "telegram" | "diagnostics";
 
@@ -90,13 +90,21 @@ type MonthlyPreviewState = {
   reports: WeeklyPreviewItem[];
 };
 
+function syncFailure(message: string) {
+  if (/status=(401|403)\b/.test(message)) return "Intervals.icu отклонил доступ. Проверьте подключение и ключ API.";
+  if (/status=429\b/.test(message)) return "Слишком много запросов к intervals.icu. Повторите позже.";
+  if (/status=5\d\d\b/.test(message)) return "Сбой на стороне intervals.icu. Повторите позже.";
+  return "Не удалось выполнить синхронизацию.";
+}
+
 function formatEventTime(value: string) {
   return new Date(value).toLocaleString("ru-RU", {
     day: "2-digit",
     month: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
-    second: "2-digit"
+    second: "2-digit",
+    timeZone: "Asia/Yekaterinburg"
   });
 }
 
@@ -108,18 +116,11 @@ function formatLogLine(entry: StravaEvent) {
 }
 
 function getTodayDateInputValue() {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, "0");
-  const day = String(now.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
+  return clubDate.format(new Date());
 }
 
 function getCurrentMonthInputValue() {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, "0");
-  return `${year}-${month}`;
+  return getTodayDateInputValue().slice(0, 7);
 }
 
 function formatDistanceKm(distanceMeters: number) {
@@ -166,6 +167,94 @@ function formatFitnessScore(value: number | null) {
   return value.toFixed(2);
 }
 
+const reportOptions = [
+  ["weekly-current", "Текущая неделя"], ["weekly-previous", "Прошлая неделя"],
+  ["monthly-current", "Текущий месяц"], ["monthly-previous", "Прошлый месяц"]
+] as const;
+
+type AthletePreview = {
+  start: string;
+  coachName: string;
+  report: WeeklyPreviewItem | null;
+  canSend: boolean;
+  revision: string;
+};
+
+function AthleteReport({ athletes, onSent }: { athletes: AdminUser[]; onSent: () => void }) {
+  const toast = useToast();
+  const [id, setId] = useState("");
+  const [range, setRange] = useState("weekly-current");
+  const [preview, setPreview] = useState<AthletePreview | null>(null);
+  const [busy, setBusy] = useState(false);
+  const athlete = athletes.find((item) => String(item.id) === id);
+  const [kind, period] = range.split("-");
+  const path = `/api/admin/athletes/${id}/telegram/${kind}`;
+  useEffect(() => {
+    setPreview(null);
+    if (!athlete) setId("");
+  }, [athlete?.id, athlete?.coach_id, range]);
+
+  async function requestReport(send: boolean) {
+    if (busy || !athlete?.coach_id) return;
+    if (send && (!preview?.canSend || !window.confirm(
+      `Отправить отчёт по спортсмену ${athlete.full_name} тренеру ${preview.coachName} за период с ${preview.start}?`
+    ))) return;
+    setBusy(true);
+    try {
+      if (send) {
+        await api(path + "-send", { method: "POST", body: JSON.stringify({ period, revision: preview?.revision }) });
+        toast("success", "Отчёт отправлен тренеру");
+        setPreview(null);
+        onSent();
+      } else {
+        setPreview(await api<AthletePreview>(path + "-preview", { method: "POST", body: JSON.stringify({ period }) }));
+      }
+    } catch (error) {
+      setPreview(null);
+      toast("error", error instanceof Error ? error.message : "Не удалось получить отчёт");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="admin-report">
+      <div className="admin-filters">
+        <label>Спортсмен
+          <select value={athlete ? id : ""} onChange={(e) => setId(e.target.value)} disabled={busy}>
+            <option value="">{athletes.length ? "Выберите спортсмена" : "Спортсмены не найдены"}</option>
+            {athletes.map((item) => <option key={item.id} value={item.id}>{item.full_name} · @{item.username}</option>)}
+          </select>
+        </label>
+        <label>Период
+          <select value={range} onChange={(e) => setRange(e.target.value)} disabled={busy}>
+            {reportOptions.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+          </select>
+        </label>
+        <button type="button" className="ghost-button" disabled={busy || !athlete?.coach_id} onClick={() => requestReport(false)}>
+          Предпросмотр
+        </button>
+      </div>
+      {athlete && !athlete.coach_id && <p>Спортсмену ещё не назначили тренера.</p>}
+      {athlete && preview && (
+        <div className="inset-card" role="status">
+          <strong>{athlete.full_name} · с {preview.start.split("-").reverse().join(".")}</strong>
+          <p>Получатель — тренер {preview.coachName}</p>
+          {preview.report ? (
+            <>
+              <p>Тренировок {preview.report.workoutCount} · {formatDistanceKm(preview.report.totalDistanceMeters)} · {formatDuration(preview.report.totalMovingTimeSeconds)}</p>
+              <p>Темп {formatPace(preview.report.averageSpeed)} · Пульс {formatHeartRate(preview.report.averageHeartrate)}</p>
+              {preview.canSend ? (
+                <button type="button" className="primary-button" disabled={busy} onClick={() => requestReport(true)}>Отправить тренеру</button>
+              ) : <p className="muted">Для отправки настройте бота и чат тренера.</p>}
+            </>
+          ) : <p className="muted">За этот период нет тренировок.</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function AdminPage() {
   const showToast = useToast();
   const usersApi = useApi<{ users: AdminUser[] }>("/api/admin/users");
@@ -196,7 +285,8 @@ export function AdminPage() {
   const [monthlyMonthDates, setMonthlyMonthDates] = useState<Record<number, string>>({});
   const [weeklyPreviews, setWeeklyPreviews] = useState<Record<number, WeeklyPreviewState>>({});
   const [monthlyPreviews, setMonthlyPreviews] = useState<Record<number, MonthlyPreviewState>>({});
-  const [reportMenuUserId, setReportMenuUserId] = useState<number | null>(null);
+  const [search, setSearch] = useState("");
+  const [eventDate, setEventDate] = useState("");
   const [intervalsFormUserId, setIntervalsFormUserId] = useState<number | null>(null);
   const [intervalsDrafts, setIntervalsDrafts] = useState<
     Record<number, { icuAthleteId: string; apiKey: string }>
@@ -206,6 +296,9 @@ export function AdminPage() {
   const [forcingIntervalsId, setForcingIntervalsId] = useState<number | null>(null);
   const [accountDrafts, setAccountDrafts] = useState<Record<number, { email: string; password: string }>>({});
   const [savingAccountId, setSavingAccountId] = useState<number | null>(null);
+  const [revealedAccounts, setRevealedAccounts] = useState<
+    Record<number, { email: string; password: string } | "loading">
+  >({});
   const [tab, setTab] = useState<AdminTab>("users");
   const settingsApi = useApi<{ forceIntervalMinutes: number; telegramChats: string }>("/api/admin/settings");
   const [forceIntervalDraft, setForceIntervalDraft] = useState<string>("");
@@ -256,34 +349,6 @@ export function AdminPage() {
       setSavingSettings(false);
     }
   }
-
-  useEffect(() => {
-    if (reportMenuUserId === null) {
-      return undefined;
-    }
-
-    function handlePointerDown(event: MouseEvent) {
-      if (!(event.target as HTMLElement).closest(".report-menu")) {
-        setReportMenuUserId(null);
-      }
-    }
-
-    function handleEscape(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        setReportMenuUserId(null);
-      }
-    }
-
-    document.addEventListener("mousedown", handlePointerDown);
-    document.addEventListener("keydown", handleEscape);
-
-    return () => {
-      document.removeEventListener("mousedown", handlePointerDown);
-      document.removeEventListener("keydown", handleEscape);
-    };
-  }, [reportMenuUserId]);
-  const [sendingAthleteWeeklyId, setSendingAthleteWeeklyId] = useState<number | null>(null);
-  const [sendingAthleteMonthlyId, setSendingAthleteMonthlyId] = useState<number | null>(null);
 
   useEffect(() => {
     const nextDrafts = Object.fromEntries(
@@ -573,6 +638,8 @@ export function AdminPage() {
       usersApi.refresh();
       eventsApi.refresh();
     } catch (err: any) {
+      usersApi.refresh();
+      eventsApi.refresh();
       showToast("error", `Ошибка синхронизации: ${err.message}`);
     } finally {
       setSyncingIntervalsId(null);
@@ -593,11 +660,41 @@ export function AdminPage() {
       });
       showToast("success", "Логин-пароль intervals.icu сохранён — доступен форс-синк");
       setAccountDrafts((current) => ({ ...current, [userId]: { email: draft.email.trim(), password: "" } }));
+      setRevealedAccounts((current) => {
+        const next = { ...current };
+        delete next[userId];
+        return next;
+      });
       usersApi.refresh();
     } catch (err: any) {
       showToast("error", `Не удалось сохранить: ${err.message}`);
     } finally {
       setSavingAccountId(null);
+    }
+  }
+
+  async function toggleIntervalsAccountReveal(userId: number) {
+    if (revealedAccounts[userId]) {
+      setRevealedAccounts((current) => {
+        const next = { ...current };
+        delete next[userId];
+        return next;
+      });
+      return;
+    }
+    setRevealedAccounts((current) => ({ ...current, [userId]: "loading" }));
+    try {
+      const result = await api<{ email: string; password: string }>(
+        `/api/admin/athletes/${userId}/intervals/account`
+      );
+      setRevealedAccounts((current) => ({ ...current, [userId]: result }));
+    } catch (err: any) {
+      setRevealedAccounts((current) => {
+        const next = { ...current };
+        delete next[userId];
+        return next;
+      });
+      showToast("error", `Не удалось показать логин-пароль: ${err.message}`);
     }
   }
 
@@ -621,53 +718,25 @@ export function AdminPage() {
     }
   }
 
-  async function sendAthleteWeeklyReport(athleteId: number, period: "current" | "previous") {
-    setSendingAthleteWeeklyId(athleteId);
-    try {
-      const result = await api<{
-        ok: boolean;
-        athleteName: string;
-        coachName: string;
-        weekStart: string;
-      }>(`/api/admin/athletes/${athleteId}/telegram/weekly-send`, {
-        method: "POST",
-        body: JSON.stringify({ period })
-      });
-      showToast("success", `Недельный отчёт по ${result.athleteName} отправлен тренеру ${result.coachName}`);
-      eventsApi.refresh();
-    } catch (err: any) {
-      showToast("error", `Не удалось отправить недельный отчёт: ${err.message}`);
-    } finally {
-      setSendingAthleteWeeklyId(null);
-    }
-  }
-
-  async function sendAthleteMonthlyReport(athleteId: number, period: "current" | "previous") {
-    setSendingAthleteMonthlyId(athleteId);
-    try {
-      const result = await api<{
-        ok: boolean;
-        athleteName: string;
-        coachName: string;
-        monthStart: string;
-      }>(`/api/admin/athletes/${athleteId}/telegram/monthly-send`, {
-        method: "POST",
-        body: JSON.stringify({ period })
-      });
-      showToast("success", `Месячный отчёт по ${result.athleteName} отправлен тренеру ${result.coachName}`);
-      eventsApi.refresh();
-    } catch (err: any) {
-      showToast("error", `Не удалось отправить месячный отчёт: ${err.message}`);
-    } finally {
-      setSendingAthleteMonthlyId(null);
-    }
-  }
-
-  const users = usersApi.data?.users ?? [];
+  const allUsers = usersApi.data?.users ?? [];
+  const query = search.trim().toLowerCase().replace(/^@/, "");
+  const users = allUsers.filter((u) =>
+    [u.full_name, u.username, u.icu_athlete_id].some((value) => value?.toLowerCase().includes(query))
+    || String(u.id) === query
+  );
+  const matches = new Set(users.map((u) => u.id));
+  const searchField = (
+    <input type="search" aria-label="Поиск по имени или логину" placeholder="Имя, логин или ID"
+      value={search} onChange={(e) => setSearch(e.target.value)} />
+  );
   const trainers = trainersApi.data?.trainers ?? [];
-  const events = eventsApi.data?.events ?? [];
+  const events = (eventsApi.data?.events ?? []).filter((event) => {
+    if (eventDate && clubDate.format(new Date(event.timestamp)) !== eventDate) return false;
+    return !query || matches.has(Number(event.details?.userId ?? event.details?.athleteUserId))
+      || event.message.toLowerCase().includes(query);
+  });
   const fitnessRows = (fitnessApi.data?.rows ?? []).filter(
-    (row) => row.runs > 0 || row.fitness_index != null
+    (row) => (row.runs > 0 || row.fitness_index != null) && (!query || matches.has(row.athlete_id))
   );
   const telegramTrainers = telegramApi.data?.trainers ?? [];
   const logText = events.map(formatLogLine).join("\n");
@@ -768,6 +837,8 @@ export function AdminPage() {
               {usersApi.error}
             </p>
           ) : null}
+          {searchField}
+          {query && !users.length && <p className="muted">Пользователи не найдены.</p>}
           <div className="list">
             {users.map((user) => (
               <div className="list-row" key={user.id}>
@@ -861,28 +932,29 @@ export function AdminPage() {
           <div>
             <h2>Синхронизация intervals.icu</h2>
             <p className="muted">
-              Подключение и подтяжка тренировок по каждому спортсмену. Кнопка «Синхронизировать» —
-              всегда глубокий проход.
+              Сначала показаны ошибки. Время Екатеринбурга.
             </p>
           </div>
           <button type="button" className="ghost-button" onClick={usersApi.refresh}>
             Обновить
           </button>
         </div>
+        {searchField}
         <div className="list">
           {[...athletes].sort((a, b) => Number(!!b.intervals_last_sync_error) - Number(!!a.intervals_last_sync_error)).map((user) => {
             const intervalsDraft = intervalsDrafts[user.id] ?? { icuAthleteId: "", apiKey: "" };
+            const revealedAccount = revealedAccounts[user.id];
             const isIntervalsFormOpen = intervalsFormUserId === user.id;
             const chip = !user.icu_athlete_id
               ? { cls: "sync-chip", text: "не подключено" }
               : user.intervals_last_sync_error
                 ? { cls: "sync-chip is-error", text: "ошибка" }
                 : user.intervals_last_synced_at
-                  ? { cls: "sync-chip is-ok", text: `синхр. ${formatDate(user.intervals_last_synced_at)}` }
+                  ? { cls: "sync-chip is-ok", text: `синхр. ${formatEventTime(user.intervals_last_synced_at)}` }
                   : { cls: "sync-chip is-wait", text: "ждёт первой синхронизации" };
             return (
               <Fragment key={user.id}>
-                <div className="list-row">
+                <div className="list-row admin-sync-row">
                   <div>
                     <strong>{user.full_name}</strong>
                     <div className="muted admin-user-meta">
@@ -890,6 +962,15 @@ export function AdminPage() {
                       <span className={chip.cls}>{chip.text}</span>
                       {user.icu_athlete_id ? <span>{user.icu_athlete_id}</span> : null}
                     </div>
+                    {user.intervals_last_sync_error && (
+                      <div className="admin-sync-error">
+                        <div className="muted">{user.intervals_last_synced_at
+                          ? "Последняя успешная синхронизация " + formatEventTime(user.intervals_last_synced_at)
+                          : "Успешных синхронизаций ещё не было"}</div>
+                        <div className="error-box">{syncFailure(user.intervals_last_sync_error)}</div>
+                        <details><summary>Подробности ошибки</summary>{user.intervals_last_sync_error}</details>
+                      </div>
+                    )}
                   </div>
                   <div className="align-right admin-sync-actions">
                     {user.icu_athlete_id && user.intervals_has_account ? (
@@ -910,7 +991,7 @@ export function AdminPage() {
                         disabled={syncingIntervalsId === user.id}
                         onClick={() => syncIntervalsNow(user.id)}
                       >
-                        {syncingIntervalsId === user.id ? "Синхронизирую..." : "Синхронизировать"}
+                        {syncingIntervalsId === user.id ? "Синхронизирую…" : user.intervals_last_sync_error ? "Повторить" : "Синхронизировать"}
                       </button>
                     ) : null}
                     <button
@@ -925,9 +1006,6 @@ export function AdminPage() {
                 </div>
                 {isIntervalsFormOpen ? (
                   <div className="intervals-panel">
-                    {user.intervals_last_sync_error ? (
-                      <div className="error-box">{user.intervals_last_sync_error}</div>
-                    ) : null}
                     <div className="intervals-panel-fields">
                       <label className="admin-telegram-field">
                         Athlete ID
@@ -987,6 +1065,29 @@ export function AdminPage() {
                         дёргает подтяжку из COROS, как заход на сайт). Хранится зашифрованным.
                         {user.intervals_has_account ? " Сейчас: сохранён." : " Сейчас: не сохранён."}
                       </div>
+                      {user.intervals_has_account ? (
+                        <label className="admin-telegram-toggle">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(revealedAccount)}
+                            onChange={() => toggleIntervalsAccountReveal(user.id)}
+                          />
+                          <span>Показать сохранённые логин и пароль</span>
+                        </label>
+                      ) : null}
+                      {revealedAccount === "loading" ? <div className="muted">Загружаю...</div> : null}
+                      {revealedAccount && revealedAccount !== "loading" ? (
+                        <div className="intervals-account-reveal">
+                          <div>
+                            <span className="muted">Логин</span>
+                            <code>{revealedAccount.email}</code>
+                          </div>
+                          <div>
+                            <span className="muted">Пароль</span>
+                            <code>{revealedAccount.password}</code>
+                          </div>
+                        </div>
+                      ) : null}
                       <div className="intervals-panel-fields">
                         <label className="admin-telegram-field">
                           Email intervals.icu
@@ -1033,7 +1134,7 @@ export function AdminPage() {
               </Fragment>
             );
           })}
-          {athletes.length === 0 ? <div className="muted">Пока нет спортсменов.</div> : null}
+          {athletes.length === 0 ? <div className="muted">{query ? "Спортсмены не найдены." : "Пока нет спортсменов."}</div> : null}
         </div>
       </section>
       </>
@@ -1046,8 +1147,7 @@ export function AdminPage() {
           <div>
             <h2>Журнал событий</h2>
             <p className="muted">
-              Последние серверные события синхронизации и cron. Обновляй список, чтобы видеть новые
-              срабатывания.
+              Поиск среди 80 последних событий. Время Екатеринбурга.
             </p>
           </div>
           <button type="button" className="ghost-button" onClick={eventsApi.refresh}>
@@ -1055,14 +1155,18 @@ export function AdminPage() {
           </button>
         </div>
 
+        <div className="admin-filters">
+          {searchField}
+          <label>Дата события<input type="date" value={eventDate} onChange={(e) => setEventDate(e.target.value)} /></label>
+        </div>
         <div className="admin-log-card">
           {eventsApi.loading ? <div className="muted">Загрузка логов...</div> : null}
           {eventsApi.error ? <div className="error-box">{eventsApi.error}</div> : null}
           {!eventsApi.loading && !eventsApi.error && events.length === 0 ? (
-            <div className="muted">Пока нет событий. Логи появятся после webhook или cron-тиков.</div>
+            <div className="muted">Событий по запросу нет.</div>
           ) : null}
           {!eventsApi.loading && !eventsApi.error && events.length > 0 ? (
-            <textarea className="admin-log-output" value={logText} readOnly spellCheck={false} />
+            <textarea aria-label="Журнал событий" className="admin-log-output" value={logText} readOnly spellCheck={false} />
           ) : null}
         </div>
       </section>
@@ -1130,33 +1234,11 @@ export function AdminPage() {
         <div className="section-header">
           <div>
             <h2>Отчёты по спортсменам</h2>
-            <p className="muted">Ручная отправка недельного или месячного отчёта тренеру спортсмена.</p>
+            <p className="muted">Сначала проверьте отчёт и тренера. Предпросмотр ничего не отправляет.</p>
           </div>
         </div>
-        <div className="list">
-          {athletes.map((user) => {
-            const sending = sendingAthleteWeeklyId === user.id || sendingAthleteMonthlyId === user.id;
-            return (
-              <div className="list-row" key={user.id}>
-                <div>
-                  <strong>{user.full_name}</strong>
-                  <div className="muted">@{user.username}{user.coach_name ? ` · тренер: ${user.coach_name}` : ""}</div>
-                </div>
-                <div className="align-right report-buttons">
-                  <button type="button" className="ghost-button compact-button" disabled={sending}
-                    onClick={() => sendAthleteWeeklyReport(user.id, "current")}>Неделя</button>
-                  <button type="button" className="ghost-button compact-button" disabled={sending}
-                    onClick={() => sendAthleteWeeklyReport(user.id, "previous")}>Неделя −1</button>
-                  <button type="button" className="ghost-button compact-button" disabled={sending}
-                    onClick={() => sendAthleteMonthlyReport(user.id, "current")}>Месяц</button>
-                  <button type="button" className="ghost-button compact-button" disabled={sending}
-                    onClick={() => sendAthleteMonthlyReport(user.id, "previous")}>Месяц −1</button>
-                </div>
-              </div>
-            );
-          })}
-          {athletes.length === 0 ? <div className="muted">Пока нет спортсменов.</div> : null}
-        </div>
+        {searchField}
+        <AthleteReport athletes={athletes} onSent={eventsApi.refresh} />
       </section>
 
       <section className="card">

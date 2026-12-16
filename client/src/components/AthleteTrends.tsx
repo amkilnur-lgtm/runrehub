@@ -91,7 +91,7 @@ function WeeklyDistanceChart({ weekly }: { weekly: WeeklyRow[] }) {
     <div className="chart-card">
       <div className="chart-title-row">
         <span className="muted trainer-dashboard-eyebrow">Километраж по неделям</span>
-        <span className="muted chart-axis-caption">км за неделю · 12 недель</span>
+        <span className="muted chart-axis-caption">12 недель</span>
       </div>
       <div className="trend-bars-plot">
         <div className="trend-bars-grid" aria-hidden="true">

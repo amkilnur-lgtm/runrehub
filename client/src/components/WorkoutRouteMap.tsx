@@ -1,6 +1,7 @@
 import "maplibre-gl/dist/maplibre-gl.css";
 import { useEffect, useRef, useState } from "react";
 import type { LngLatBoundsLike, Map as MapLibreMap, StyleSpecification } from "maplibre-gl";
+import { RouteStaticMap } from "./RouteStaticMap";
 import { useResolvedTheme, type ResolvedTheme } from "../hooks/useResolvedTheme";
 
 const DEFAULT_BOUNDS_PADDING = 10;
@@ -247,6 +248,10 @@ export function WorkoutRouteMap({ points }: { points: [number, number][] }) {
     lastY: number;
     mode: "pending" | "map" | "scroll";
   } | null>(null);
+  const [deferred, setDeferred] = useState(() => {
+    const { connection } = navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } };
+    return Boolean(connection?.saveData || ["slow-2g", "2g"].includes(connection?.effectiveType ?? ""));
+  });
   const [isVisible, setIsVisible] = useState(false);
   const [isReady, setIsReady] = useState(false);
   const [hasError, setHasError] = useState(false);
@@ -294,7 +299,7 @@ export function WorkoutRouteMap({ points }: { points: [number, number][] }) {
   useEffect(() => {
     const container = containerRef.current;
 
-    if (!container || points.length < 2 || !isVisible) {
+    if (!container || points.length < 2 || !isVisible || deferred) {
       return;
     }
 
@@ -377,14 +382,16 @@ export function WorkoutRouteMap({ points }: { points: [number, number][] }) {
       });
     };
 
-    void initializeMap();
+    void initializeMap().catch(() => {
+      if (!cancelled) setHasError(true);
+    });
 
     return () => {
       cancelled = true;
       activeMap?.remove();
       mapRef.current = null;
     };
-  }, [isVisible, points]);
+  }, [isVisible, points, deferred]);
 
   useEffect(() => {
     const shell = shellRef.current;
@@ -475,12 +482,13 @@ export function WorkoutRouteMap({ points }: { points: [number, number][] }) {
 
   return (
     <div ref={shellRef} className="workout-route-map-shell">
-      {!isReady && !hasError ? (
-        <div className="workout-route-loading skeleton-card" aria-hidden="true">
-          <div className="workout-route-loading-grid" />
+      {(!isReady || hasError) && (
+        <div className="workout-route-loading">
+          <RouteStaticMap points={points} trackOnly />
+          {deferred && <button className="ghost-button" type="button" onClick={() => setDeferred(false)}>Открыть карту</button>}
+          {hasError && <span role="status">Карта недоступна. Показан трек.</span>}
         </div>
-      ) : null}
-      {hasError ? <div className="workout-route-error">Не удалось загрузить карту.</div> : null}
+      )}
       <div
         ref={containerRef}
         className={`workout-route-map workout-route-maplibre${isReady ? " is-ready" : ""}${hasError ? " is-hidden" : ""}`}

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { averageHeartrateSql } from "./workout-fields.js";
 import { getAthleteZones, getWorkoutZoneSeconds } from "./hr-zones.js";
 import { zoneShares, workoutZoneShares, type ZonePercentages } from "./zone-shares.js";
@@ -1027,15 +1028,13 @@ export async function sendMonthlyTelegramTestMessages(trainerId: number, monthDa
   };
 }
 
-export async function sendAthleteWeeklyTelegramReport(
+// Для ручного отчёта считаем данные одного спортсмена, без обхода всей группы.
+export async function prepareAthleteTelegramReport(
   athleteId: number,
+  kind: "weekly" | "monthly",
   period: "current" | "previous",
   now = new Date()
 ) {
-  if (!isTelegramConfigured()) {
-    throw new Error("TELEGRAM_NOT_CONFIGURED");
-  }
-
   const { rows } = await pool.query<{
     athlete_name: string;
     coach_id: number | null;
@@ -1049,7 +1048,7 @@ export async function sendAthleteWeeklyTelegramReport(
         coach.full_name as coach_name,
         coach.telegram_chat_id
       from users athlete
-      left join users coach on coach.id = athlete.coach_id
+      left join users coach on coach.id = athlete.coach_id and coach.role = 'trainer'
       where athlete.id = $1
         and athlete.role = 'athlete'
     `,
@@ -1066,86 +1065,24 @@ export async function sendAthleteWeeklyTelegramReport(
   }
 
   const chatId = athlete.telegram_chat_id?.trim() ?? "";
-  if (!chatId) {
-    throw new Error("TELEGRAM_CHAT_ID_EMPTY");
-  }
-
-  const currentWeekStart = getWeeklyReportWeekStartForDate(now);
-  const targetWeekStart = period === "current" ? currentWeekStart : addDays(currentWeekStart, -7);
-  const preview = await getWeeklyTelegramPreview(athlete.coach_id, targetWeekStart);
-  const report = preview.reports.find((item) => item.athleteUserId === athleteId);
-
-  if (!report) {
-    throw new Error("WEEKLY_REPORT_NOT_FOUND");
-  }
-
-  await sendPeriodReport(chatId, "weekly", report, preview.reportWeekStart, report.athleteUserId);
-
-  return {
-    athleteName: athlete.athlete_name,
-    coachName: athlete.coach_name,
-    weekStart: preview.reportWeekStart
+  const weekly = kind === "weekly";
+  const current = weekly ? getWeeklyReportWeekStartForDate(now) : getMonthlyReportMonthStartForDate(now);
+  const start = period === "current" ? current : weekly ? addDays(current, -7) : addMonths(current, -1);
+  const report = await (weekly ? buildWeeklyReportData : buildMonthlyReportData)(athlete.coach_id, athleteId, start);
+  const preview = {
+    start, report, coachName: athlete.coach_name,
+    canSend: Boolean(report && chatId && isTelegramConfigured())
   };
-}
-
-export async function sendAthleteMonthlyTelegramReport(
-  athleteId: number,
-  period: "current" | "previous",
-  now = new Date()
-) {
-  if (!isTelegramConfigured()) {
-    throw new Error("TELEGRAM_NOT_CONFIGURED");
-  }
-
-  const { rows } = await pool.query<{
-    athlete_name: string;
-    coach_id: number | null;
-    coach_name: string | null;
-    telegram_chat_id: string | null;
-  }>(
-    `
-      select
-        athlete.full_name as athlete_name,
-        athlete.coach_id,
-        coach.full_name as coach_name,
-        coach.telegram_chat_id
-      from users athlete
-      left join users coach on coach.id = athlete.coach_id
-      where athlete.id = $1
-        and athlete.role = 'athlete'
-    `,
-    [athleteId]
-  );
-
-  const athlete = rows[0];
-  if (!athlete) {
-    throw new Error("ATHLETE_NOT_FOUND");
-  }
-
-  if (!athlete.coach_id) {
-    throw new Error("ATHLETE_COACH_NOT_FOUND");
-  }
-
-  const chatId = athlete.telegram_chat_id?.trim() ?? "";
-  if (!chatId) {
-    throw new Error("TELEGRAM_CHAT_ID_EMPTY");
-  }
-
-  const currentMonthStart = getMonthlyReportMonthStartForDate(now);
-  const targetMonthStart =
-    period === "current" ? currentMonthStart : addMonths(currentMonthStart, -1);
-  const preview = await getMonthlyTelegramPreview(athlete.coach_id, targetMonthStart);
-  const report = preview.reports.find((item) => item.athleteUserId === athleteId);
-
-  if (!report) {
-    throw new Error("MONTHLY_REPORT_NOT_FOUND");
-  }
-
-  await sendPeriodReport(chatId, "monthly", report, preview.reportMonthStart, report.athleteUserId);
-
+  // Если после просмотра поменялись тренер, чат, период или показатели, нужен новый просмотр.
+  const revision = createHash("sha256")
+    .update(JSON.stringify([athleteId, athlete.coach_id, chatId, kind, preview]))
+    .digest("hex");
   return {
-    athleteName: athlete.athlete_name,
-    coachName: athlete.coach_name,
-    monthStart: preview.reportMonthStart
+    preview: { ...preview, revision },
+    async send() {
+      if (!chatId) throw new Error("TELEGRAM_CHAT_ID_EMPTY");
+      if (!report) throw new Error("REPORT_NOT_FOUND");
+      await sendPeriodReport(chatId, kind, report, start, athleteId);
+    }
   };
 }

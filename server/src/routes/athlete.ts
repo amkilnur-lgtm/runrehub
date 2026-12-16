@@ -300,6 +300,7 @@ export async function athleteRoutes(app: FastifyInstance) {
             u.id, u.full_name, u.username, u.avatar_url,
             ic.connected_at as connected_at,
             ic.last_synced_at as last_synced_at,
+            nullif(trim(ic.last_sync_error), '') is not null as sync_failed,
             case when ic.user_id is not null then 'intervals' end as provider
           from users u
           left join intervals_connections ic on ic.user_id = u.id

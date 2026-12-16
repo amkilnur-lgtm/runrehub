@@ -1,3 +1,4 @@
+import { isTelegramMiniApp } from "../telegram";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 
@@ -37,7 +38,7 @@ export function ProfileSettings() {
         <span>Настройки</span>
       </div>
       <div className="ds-list">
-        <div className="ds-li me-row">
+        {!isTelegramMiniApp && <div className="ds-li me-row">
           <div className="ds-m">
             <b>Тема</b>
           </div>
@@ -62,7 +63,7 @@ export function ProfileSettings() {
               </button>
             ))}
           </div>
-        </div>
+        </div>}
         <button
           type="button"
           className="ds-li me-row me-logout"

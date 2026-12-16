@@ -103,10 +103,13 @@ export async function getAthleteState(athleteId: number) {
     `
       select count(*) filter (where f.effort = 'hard') as hard,
              count(*) filter (where f.pain = 'light') as pain,
-             count(*) filter (where f.effort is not null or f.pain is not null) as marked
+             count(*) filter (where f.effort is not null or f.pain is not null) as marked,
+             json_agg(json_build_object('id', w.id, 'name', w.name, 'date', w.start_date,
+               'effort', f.effort, 'pain', f.pain) order by w.start_date desc, w.id desc)
+               filter (where f.effort is not null or f.pain is not null) as runs
       from workout_feelings f
       join workouts w on w.id = f.workout_id
-      where f.user_id = $1 and w.start_date >= now() - interval '14 days'
+      where f.user_id = $1 and w.user_id = $1 and w.start_date >= now() - interval '14 days'
     `,
     [athleteId]
   );
@@ -133,6 +136,6 @@ export async function getAthleteState(athleteId: number) {
     fitness_series,
     birthday,
     next_start_days: next.rows[0] ? Number(next.rows[0].days_left) : null,
-    feelings: { hard: Number(rows[0]?.hard ?? 0), pain: Number(rows[0]?.pain ?? 0), marked: Number(rows[0]?.marked ?? 0) }
+    feelings: { hard: Number(rows[0]?.hard ?? 0), pain: Number(rows[0]?.pain ?? 0), marked: Number(rows[0]?.marked ?? 0), runs: rows[0]?.runs ?? [] }
   };
 }

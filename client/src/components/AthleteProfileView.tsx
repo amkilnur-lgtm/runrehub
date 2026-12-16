@@ -1,10 +1,9 @@
-import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 
 import { api } from "../api";
-import { useApi } from "../hooks/useApi";
+import { sessionGeneration, useApi } from "../hooks/useApi";
 import { formatAgo, formatDuration, formatKm, formatPace } from "../lib";
-import { AthleteFeed } from "./AthleteFeed";
 import { AthleteTrends } from "./AthleteTrends";
 import { ResultsPanel } from "./Results";
 import { UserAvatar } from "./UserAvatar";
@@ -68,34 +67,38 @@ type AthleteProfileViewProps = {
   viewer: "trainer" | "teammate";
 };
 
+// При возврате из пробежки восстанавливаем догруженные строки только для той же сессии.
+let historyPage: { generation: number; endpoint: string; first: number; extra: ProfileWorkout[]; cursor: ProfileData["nextCursor"] } | null = null;
+
 export function AthleteProfileView({ endpoint, backTo, backLabel, workoutHref, trends, emptyHint, viewer }: AthleteProfileViewProps) {
   const { data, loading, error } = useApi<ProfileData>(endpoint);
-  const [extra, setExtra] = useState<ProfileWorkout[]>([]);
-  const [nextCursor, setNextCursor] = useState<ProfileData["nextCursor"]>(null);
+  const [search, setSearch] = useSearchParams();
+  const period = PERIODS.find(item => item.key === search.get("period"))?.key ?? "week";
+  const tab = search.get("tab") === "results" ? "results" : "runs";
+  function select(key: string, value: string) {
+    const next = new URLSearchParams(search);
+    next.set(key, value);
+    setSearch(next, { replace: true, preventScrollReset: true });
+  }
+  const first = data?.workouts[0]?.id;
+  const generation = sessionGeneration();
+  const [page, setPage] = useState(() => historyPage);
+  const saved = page && page.generation === generation && page.endpoint === endpoint && page.first === first ? page : null;
+  const nextCursor = saved ? saved.cursor : data?.nextCursor;
   const [loadingMore, setLoadingMore] = useState(false);
-  const [period, setPeriod] = useState<StatsPeriodKey>("week");
-  // со страницы одногруппника «Все старты» открывают сразу вкладку результатов
-  const [tab, setTab] = useState<"runs" | "results">(() =>
-    new URLSearchParams(window.location.search).get("tab") === "results" ? "results" : "runs"
-  );
-
-  useEffect(() => {
-    if (data) {
-      setExtra([]);
-      setNextCursor(data.nextCursor);
-    }
-  }, [data]);
-
+  const [loadError, setLoadError] = useState(false);
   async function loadMore() {
-    if (!nextCursor) return;
+    if (!nextCursor || loadingMore || !first) return;
     setLoadingMore(true);
+    setLoadError(false);
     try {
-      const search = new URLSearchParams({ beforeDate: nextCursor.beforeDate, beforeId: String(nextCursor.beforeId) });
-      const more = await api<ProfileData>(`${endpoint}?${search.toString()}`);
-      setExtra((prev) => [...prev, ...more.workouts]);
-      setNextCursor(more.nextCursor);
-    } catch (err) {
-      console.error(err);
+      const cursor = new URLSearchParams({ beforeDate: nextCursor.beforeDate, beforeId: String(nextCursor.beforeId) });
+      const more = await api<ProfileData>(`${endpoint}?${cursor}`);
+      if (sessionGeneration() !== generation) return;
+      historyPage = { generation, endpoint, first, extra: [...(saved?.extra ?? []), ...more.workouts], cursor: more.nextCursor };
+      setPage(historyPage);
+    } catch {
+      setLoadError(true);
     } finally {
       setLoadingMore(false);
     }
@@ -126,7 +129,7 @@ export function AthleteProfileView({ endpoint, backTo, backLabel, workoutHref, t
   const info = PERIODS.find((item) => item.key === period)!;
   const time = hoursMinutes(stats.moving_time_seconds);
   const sync = syncLabel(data.athlete.connected_at, data.athlete.last_synced_at);
-  const workouts = [...data.workouts, ...extra];
+  const workouts = [...data.workouts, ...(saved?.extra ?? [])];
 
   return (
     <div className="page-stack">
@@ -151,7 +154,7 @@ export function AthleteProfileView({ endpoint, backTo, backLabel, workoutHref, t
               )}
             </p>
           </div>
-          <div className="segmented profile-periods" role="tablist" aria-label="Период">
+          <div className="segmented profile-periods" role="tablist" aria-label="Период сводки">
             {PERIODS.map((item) => (
               <button
                 key={item.key}
@@ -159,7 +162,7 @@ export function AthleteProfileView({ endpoint, backTo, backLabel, workoutHref, t
                 role="tab"
                 aria-selected={item.key === period}
                 className={item.key === period ? "segmented-item is-active" : "segmented-item"}
-                onClick={() => setPeriod(item.key)}
+                onClick={() => select("period", item.key)}
               >
                 {item.label}
               </button>
@@ -209,7 +212,7 @@ export function AthleteProfileView({ endpoint, backTo, backLabel, workoutHref, t
             role="tab"
             aria-selected={tab === key}
             className={tab === key ? "segmented-item is-active" : "segmented-item"}
-            onClick={() => setTab(key)}
+            onClick={() => select("tab", key)}
           >
             {label}
           </button>
@@ -222,15 +225,9 @@ export function AthleteProfileView({ endpoint, backTo, backLabel, workoutHref, t
       <>
       <AthleteTrends {...trends} volumeOnly={viewer === "teammate"} />
 
-      {viewer === "teammate" ? (
-        <>
-          <h2 className="section-title">Пробежки</h2>
-          <AthleteFeed endpoint={`${endpoint}/feed`} emptyText="Пока нет пробежек." />
-        </>
-      ) : (
       <section className="panel">
         <div className="panel-head">
-          <h2 className="panel-title">Пробежки</h2>
+          <h2 className="panel-title">Вся история</h2>
           <span className="panel-hint">сначала новые</span>
         </div>
         {workouts.length === 0 ? (
@@ -242,15 +239,11 @@ export function AthleteProfileView({ endpoint, backTo, backLabel, workoutHref, t
                 <Link className="run-row run-row-profile" to={workoutHref(workout.id)}>
                   <div className="run-row-main">
                     <strong>{workout.name}</strong>
-                    <span>{formatAgo(workout.start_date)}</span>
+                    <span>{new Date(workout.start_date).toLocaleDateString("ru-RU", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Yekaterinburg" })} · {formatDuration(workout.moving_time_seconds)}</span>
                   </div>
                   <div className="run-metric num">
                     {formatKm(workout.distance_meters)}
                     <small>км</small>
-                  </div>
-                  <div className="run-metric num run-metric-opt">
-                    {formatDuration(workout.moving_time_seconds)}
-                    <small>время</small>
                   </div>
                   <div className="run-metric num">
                     {formatPace(workout.average_speed).replace("/км", "")}
@@ -263,11 +256,10 @@ export function AthleteProfileView({ endpoint, backTo, backLabel, workoutHref, t
         )}
         {nextCursor && workouts.length ? (
           <button type="button" className="panel-footer-link" disabled={loadingMore} onClick={loadMore}>
-            {loadingMore ? "Загружаем…" : "Показать ещё"}
+            {loadingMore ? "Загружаем…" : loadError ? "Не удалось загрузить. Повторить" : "Показать ещё"}
           </button>
         ) : null}
       </section>
-      )}
       </>
       )}
     </div>

@@ -78,7 +78,7 @@ function smoothPath(points: Array<[number, number]>) {
   return d;
 }
 
-export function RouteStaticMap({ points }: { points: [number, number][] | null }) {
+export function RouteStaticMap({ points, trackOnly = false }: { points: [number, number][] | null; trackOnly?: boolean }) {
   const theme = useResolvedTheme();
   const shellRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState<{ width: number; height: number } | null>(null);
@@ -147,7 +147,7 @@ export function RouteStaticMap({ points }: { points: [number, number][] | null }
     const firstTileY = Math.max(0, Math.floor(originY / tileScreen));
     const lastTileY = Math.min(tileCount - 1, Math.floor((originY + size.height) / tileScreen));
 
-    for (let tx = firstTileX; tx <= lastTileX; tx += 1) {
+    for (let tx = firstTileX; !trackOnly && tx <= lastTileX; tx += 1) {
       for (let ty = firstTileY; ty <= lastTileY; ty += 1) {
         // долгота зациклена
         const wrappedX = ((tx % tileCount) + tileCount) % tileCount;
@@ -171,7 +171,7 @@ export function RouteStaticMap({ points }: { points: [number, number][] | null }
   }
 
   return (
-    <div ref={shellRef} className="feed-map" aria-label="Маршрут пробежки">
+    <div ref={shellRef} className="feed-map" role="img" aria-label="Маршрут пробежки">
       <div className="feed-map-tiles" aria-hidden="true">
         {tiles.map((tile) => (
           <img
@@ -215,9 +215,9 @@ export function RouteStaticMap({ points }: { points: [number, number][] | null }
           ) : null}
         </svg>
       ) : null}
-      <span className="feed-map-attrib">
+      {!trackOnly && <span className="feed-map-attrib">
         {import.meta.env.VITE_MAP_API_KEY?.trim() ? "© MapTiler · © OpenStreetMap" : "© OpenStreetMap · © CARTO"}
-      </span>
+      </span>}
     </div>
   );
 }
