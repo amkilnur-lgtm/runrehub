@@ -38,12 +38,12 @@ type Highlights = {
 type AthleteDashboardData = {
   athlete: WatchStatus & { id: number; full_name: string };
   highlights: Highlights | null;
-  monthSummary: MonthSummary | null;
+  monthSummary: (PeriodSummary & { month: string }) | null;
+  yearSummary: (PeriodSummary & { year: string; period: string }) | null;
   stats: Record<"week", { distance_meters: number; workout_count: number }>;
 };
 
-type MonthSummary = {
-  month: string;
+type PeriodSummary = {
   distanceMeters: number;
   movingTimeSeconds: number;
   workoutCount: number;
@@ -184,9 +184,12 @@ function WeekBlock({ highlights, weekMeters }: { highlights: Highlights; weekMet
   );
 }
 
-function MonthSummaryBlock({ summary }: { summary: MonthSummary }) {
-  const monthIndex = Number(summary.month.slice(5, 7)) - 1;
-  const title = `Итоги ${MONTHS_GEN[monthIndex]}`;
+function PeriodSummaryBlock({ summary }: {
+  summary: NonNullable<AthleteDashboardData["monthSummary" | "yearSummary"]>;
+}) {
+  const yearly = "year" in summary;
+  const key = yearly ? summary.year : summary.month;
+  const title = yearly ? `Итоги ${summary.year} в RunRehab` : `Итоги ${MONTHS_GEN[Number(key.slice(5)) - 1]}`;
   const hours = Math.floor(summary.movingTimeSeconds / 3600);
   const minutes = Math.floor(summary.movingTimeSeconds / 60) % 60;
   const duration = hours > 0
@@ -194,17 +197,18 @@ function MonthSummaryBlock({ summary }: { summary: MonthSummary }) {
     : minutes > 0 ? `${minutes} мин` : `${Math.round(summary.movingTimeSeconds)} с`;
 
   return (
-    <section className="ds-block ds-pad home-month" aria-labelledby="home-month-title">
+    <section className="ds-block ds-pad home-month" aria-label={title}>
       <div>
-        <h2 id="home-month-title">{title}</h2>
+        <h2>{title}</h2>
+        {yearly && <div className="home-month-meta">{summary.period}</div>}
         <div className="ds-big home-month-distance">{formatKm(summary.distanceMeters, 1)}<small>км</small></div>
         <div className="home-month-meta">
           {summary.workoutCount} {pluralRu(summary.workoutCount, "пробежка", "пробежки", "пробежек")} · {duration}
         </div>
       </div>
       <ShareStoryButton
-        storyPath={`/api/athlete/months/${summary.month}`}
-        fileName={`runrehab-${summary.month}.png`}
+        storyPath={`/api/athlete/${yearly ? "years" : "months"}/${key}`}
+        fileName={`runrehab-${key}.png`}
         title={title}
         className="ds-btn ds-btn-2 home-month-share"
       />
@@ -309,7 +313,8 @@ export function AthleteDashboardPage() {
 
       {latest && highlights ? <WeekBlock highlights={highlights} weekMeters={data.stats.week.distance_meters} /> : null}
 
-      {data.monthSummary ? <MonthSummaryBlock summary={data.monthSummary} /> : null}
+      {data.yearSummary ? <PeriodSummaryBlock summary={data.yearSummary} /> : null}
+      {data.monthSummary ? <PeriodSummaryBlock summary={data.monthSummary} /> : null}
 
       {latest && highlights ? <RegularityBlock highlights={highlights} /> : null}
 

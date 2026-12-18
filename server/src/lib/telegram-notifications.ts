@@ -1,3 +1,4 @@
+import { holidayYear } from "./story-season.js";
 import { createHash } from "node:crypto";
 import { averageHeartrateSql } from "./workout-fields.js";
 import { getAthleteZones, getWorkoutZoneSeconds } from "./hr-zones.js";
@@ -442,6 +443,7 @@ export async function buildStoryCardPng(workoutId: number, athleteName: string) 
   const { row, workout, zonePercentages, route } = await loadWorkoutCardData(workoutId);
   const toNumber = (value: unknown) => (value === null || value === undefined ? null : Number(value));
   return renderStoryCard({
+    newYear: holidayYear(workout.start_date as string | Date) !== null,
     title: String(workout.name ?? row.name ?? "Пробежка"),
     athleteName,
     dateLabel: formatCardWorkoutDate(workout.start_date as string | Date),

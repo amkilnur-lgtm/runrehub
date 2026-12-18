@@ -735,7 +735,21 @@ function getStoryLogo() {
   return storyLogo;
 }
 
+type StoryDecoration = "pine" | "fireworks";
+const decorations = new Map<StoryDecoration, string>();
+
+function storyFrame(name: StoryDecoration) {
+  let src = decorations.get(name);
+  if (!src) {
+    const asset = new URL(`../../assets/story-${name}.png`, import.meta.url);
+    src = `data:image/png;base64,${fs.readFileSync(asset, "base64")}`;
+    decorations.set(name, src);
+  }
+  return h("img", { src, width: STORY_W, height: STORY_H, style: { position: "absolute", left: 0, top: 0 } });
+}
+
 export type StoryCardInput = {
+  newYear?: boolean;
   title: string;
   athleteName: string;
   dateLabel: string;
@@ -885,11 +899,13 @@ export async function renderStoryCard(input: StoryCardInput) {
       input.averageHeartrate
         ? storyStat(formatHeartRate(input.averageHeartrate), "уд/мин", "пульс")
         : storyStat(String(Math.round(input.elevationGain)), "м", "набор")
-    ]
+    ],
+    input.newYear ? "pine" : undefined
   );
 }
 
 type MonthStoryInput = {
+  month: string;
   title: string;
   athleteName: string;
   dateLabel: string;
@@ -944,8 +960,58 @@ function monthStoryArt(input: MonthStoryInput) {
   ));
 }
 
-export async function renderMonthStoryCard(input: MonthStoryInput) {
-  const distanceMeters = input.cumulativeMeters.at(-1) ?? 0;
+export function renderMonthStoryCard(input: MonthStoryInput) {
+  return renderPeriodStory(input, input.cumulativeMeters.at(-1) ?? 0, monthStoryArt(input),
+    input.month.endsWith("-12") ? "pine" : undefined);
+}
+
+type YearStoryInput = Pick<MonthStoryInput, "title" | "athleteName" | "dateLabel" | "movingTimeSeconds" | "workoutCount"> & {
+  monthlyMeters: number[];
+};
+
+const MONTH_NAMES = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
+  "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
+const MONTH_LABELS = ["янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+
+export function renderYearStoryCard(input: YearStoryInput) {
+  const meters = input.monthlyMeters;
+  const peak = Math.max(...meters);
+  const peakIndex = meters.indexOf(peak);
+  const peakKm = (peak / 1000).toLocaleString("ru-RU", { maximumFractionDigits: 1 });
+  const art = h("div", { style: {
+    position: "absolute", left: 0, top: 0, width: STORY_W, height: STORY_MAP_H,
+    backgroundImage: "linear-gradient(180deg,#040911 0%,#17273f 54%,#000 98%)"
+  } },
+    h("div", { style: {
+      position: "absolute", left: STORY_PAD, right: STORY_PAD, top: 461, justifyContent: "space-between",
+      fontFamily: TEXT_FONT, fontWeight: 700, fontSize: 32, color: "#dce4f7"
+    } },
+      h("span", null, "Километры по месяцам"),
+      peak > 0 ? h("span", { style: { color: "#ff9582" } }, `${MONTH_NAMES[peakIndex]}  ·  ${peakKm} км`) : null
+    ),
+    h("div", { style: {
+      position: "absolute", left: STORY_PAD, right: STORY_PAD, top: 547, height: 407,
+      alignItems: "flex-end", justifyContent: "space-between"
+    } }, ...meters.map((value, index) =>
+      h("div", { style: {
+        flexDirection: "column", alignItems: "center", width: 65, gap: 16,
+        fontFamily: TEXT_FONT, fontWeight: 700, fontSize: 25, color: "#cdd8ea"
+      } },
+        value > 0 ? h("div", { style: {
+          height: Math.max(2, 332 * value / peak), width: 51, borderRadius: 12,
+          backgroundImage: index === peakIndex ? "linear-gradient(180deg,#ff886b,#e84033)"
+            : "linear-gradient(180deg,#b6d2ff,#4164aa)"
+        } }) : h("span", null, "—"),
+        h("span", null, MONTH_LABELS[index])
+      )
+    ))
+  );
+  return renderPeriodStory(input, meters.reduce((sum, value) => sum + value, 0), art, "fireworks");
+}
+
+function renderPeriodStory(
+  input: MonthStoryInput | YearStoryInput, distanceMeters: number, art: Node, decoration?: StoryDecoration
+) {
   const distance = new Intl.NumberFormat("ru-RU", { useGrouping: false, minimumFractionDigits: 1, maximumFractionDigits: 1 })
     .format(distanceMeters / 1000);
   const speed = input.movingTimeSeconds > 0 ? distanceMeters / input.movingTimeSeconds : null;
@@ -954,26 +1020,28 @@ export async function renderMonthStoryCard(input: MonthStoryInput) {
   const duration = hours > 0 ? `${hours}:${String(minutes).padStart(2, "0")}` : formatClock(input.movingTimeSeconds);
   const plural = new Intl.PluralRules("ru-RU").select(input.workoutCount);
   const countLabel = plural === "one" ? "пробежка" : plural === "few" ? "пробежки" : "пробежек";
-  return renderStoryLayout(input, distance, monthStoryArt(input), [
+  return renderStoryLayout(input, distance, art, [
     storyStat(formatPaceValue(speed), "/км", "темп"),
     storyStat(duration, null, "время"),
     storyStat(String(input.workoutCount), null, countLabel)
-  ]);
+  ], decoration);
 }
 
 async function renderStoryLayout(
   input: Pick<StoryCardInput, "title" | "athleteName" | "dateLabel">,
   distance: string,
   art: Node,
-  stats: Child[]
+  stats: Child[],
+  decoration?: StoryDecoration
 ) {
-  const distanceSize = distance.length >= 5 ? 200 : distance.length === 4 ? 236 : 270;
+  const distanceSize = distance.length >= 6 ? Math.floor(948 / distance.length) : distance.length >= 5 ? 200 : distance.length === 4 ? 236 : 270;
   const titleSize = input.title.length > 30 ? 32 : 38;
 
   const tree = h(
     "div",
     { style: { position: "relative", width: STORY_W, height: STORY_H, backgroundColor: COLOR.bg, flexDirection: "column" } },
     art,
+    decoration ? storyFrame(decoration) : null,
     // шапка ниже зоны интерфейса сторис: бренд крупно, справа дата
     h(
       "div",
@@ -985,7 +1053,7 @@ async function renderStoryLayout(
     h(
       "div",
       { style: { position: "absolute", left: STORY_PAD, right: STORY_PAD, top: STORY_STATS_TOP, flexDirection: "column" } },
-      h("span", { style: { fontFamily: TEXT_FONT, fontWeight: 800, fontSize: 46, color: COLOR.text } }, input.athleteName),
+      h("span", { style: { fontFamily: TEXT_FONT, fontWeight: 800, fontSize: input.athleteName.length > 32 ? 36 : 46, color: COLOR.text, maxWidth: STORY_W - STORY_PAD * 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } }, input.athleteName),
       h(
         "span",
         { style: { fontFamily: TEXT_FONT, fontWeight: 700, fontSize: titleSize, color: COLOR.label, marginTop: 2, maxWidth: STORY_W - STORY_PAD * 2, overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis" } },

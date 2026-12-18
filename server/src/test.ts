@@ -1027,6 +1027,16 @@ await runTest("week streak keeps going while the current week is still empty", (
   assert.equal(countWeekStreak([]), 0);
 });
 
+await runTest("holiday stories cover 15 December to 15 January inclusive in club time", async () => {
+  const { holidayYear } = await import("./lib/story-season.js");
+  assert.equal(holidayYear("2026-12-14T18:59:59.999Z"), null);
+  assert.equal(holidayYear("2026-12-14T19:00:00Z"), "2026");
+  assert.equal(holidayYear("2026-12-31T19:00:00Z"), "2026");
+  assert.equal(holidayYear("2027-01-15T18:59:59.999Z"), "2026");
+  assert.equal(holidayYear("2027-01-15T19:00:00Z"), null);
+  assert.equal(holidayYear("2027-12-15T00:00:00Z"), "2027");
+});
+
 await runTest("story card renders a 1080x1920 PNG with and without a route", async () => {
   const base = {
     title: "Темповый бег", athleteName: "Анна", dateLabel: "7 ноября",
@@ -1038,7 +1048,9 @@ await runTest("story card renders a 1080x1920 PNG with and without a route", asy
     route: [[54.73, 55.95], [54.735, 55.955], [54.74, 55.95], [54.735, 55.945], [54.73, 55.95]]
   });
   const withoutRoute = await cardsModule.renderStoryCard({ ...base, route: null });
-  for (const png of [withRoute, withoutRoute]) {
+  const winter = await cardsModule.renderStoryCard({ ...base, newYear: true, route: null });
+  assert.ok(!winter.equals(withoutRoute));
+  for (const png of [withRoute, withoutRoute, winter]) {
     assert.equal(png.subarray(1, 4).toString(), "PNG");
     assert.equal(png.readUInt32BE(16), 1080);
     assert.equal(png.readUInt32BE(20), 1920);

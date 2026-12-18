@@ -1,5 +1,8 @@
 // Запуск через bash scripts/test-review.sh. Тестовые данные и вложения только во временной папке.
 import assert from "node:assert/strict";
+import { mock } from "node:test";
+import { storyLinkRoutes } from "../server/dist/lib/story-links.js";
+import { getAthleteYear } from "../server/dist/lib/athlete-year.js";
 import fs from "node:fs/promises";
 import Fastify from "fastify";
 import jwt from "@fastify/jwt";
@@ -332,6 +335,56 @@ async function routeEdits() {
   console.log("PASS no pulse or load if all measurements were trimmed away");
 }
 
+async function yearStories() {
+  await q(`insert into users(id,username,full_name,role,password_hash,coach_id)
+    values (25,'winter','Анна Бегунова','athlete','test',11),(26,'empty','Нет пробежек','athlete','test',11)`);
+  await q(`insert into workouts(user_id,source,source_activity_id,name,sport_type,
+           start_date,distance_meters,moving_time_seconds,elapsed_time_seconds)
+    values (25,'intervals','before','Декабрь','Run','2023-12-31 18:59:59Z',9000,3000,3000),
+           (25,'intervals','spring','Март','Run','2024-02-29 19:00Z',3000,930,930),
+           (25,'intervals','winter','Декабрь','Run','2024-12-31 18:59:59Z',5000,1500,1500),
+           (25,'intervals','after','Январь','Run','2024-12-31 19:00Z',1000,310,310)`);
+  await q(`insert into workout_corrections(workout_id,kind,created_by_user_id,corrected_distance_meters,corrected_moving_time_seconds)
+    select id,'gps_autofix',11,2000,600 from workouts where source_activity_id='spring'`);
+  const summary = await getAthleteYear(25, "2024");
+  assert.deepEqual(summary.monthlyMeters, [0,0,2000,0,0,0,0,0,0,0,0,5000]);
+  assert.equal(summary.period, "1 марта – 31 декабря");
+  assert.equal(summary.distanceMeters, 7000);
+  assert.equal(summary.movingTimeSeconds, 2100);
+  assert.equal(summary.workoutCount, 2);
+  const png = async (url, id) => {
+    const headers = id ? { authorization: "Bearer " + app.jwt.sign({ id }) } : {};
+    const res = await app.inject({ url, headers });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.headers["content-type"], "image/png");
+    assert.equal(res.rawPayload.readUInt32BE(16), 1080);
+    assert.equal(res.rawPayload.readUInt32BE(20), 1920);
+    return res.rawPayload;
+  };
+  mock.timers.enable({ apis: ["Date"], now: Date.parse("2025-01-15T12:00Z") });
+  try {
+    const dashboard = await api(25, "/api/athlete/dashboard");
+    assert.equal(dashboard.yearSummary.year, "2024");
+    assert.equal(dashboard.yearSummary.distanceMeters, 7000);
+    assert.equal(dashboard.monthSummary.distanceMeters, 5000);
+    assert.equal((await api(26, "/api/athlete/dashboard")).yearSummary, null);
+    await api(26, "/api/athlete/years/2024/story-link", "GET", undefined, 404);
+    await api(25, "/api/athlete/years/2025/story.png", "GET", undefined, 404);
+    for (const period of ["years/2024", "months/2024-12"]) {
+      const base = "/api/athlete/" + period;
+      const direct = await png(base + "/story.png", 25);
+      const { url } = await api(25, base + "/story-link");
+      const link = new URL(url);
+      const signed = await png(link.pathname + link.search);
+      assert.ok(direct.equals(signed));
+    }
+    mock.timers.setTime(Date.parse("2025-01-15T19:00Z"));
+    assert.equal((await api(25, "/api/athlete/dashboard")).yearSummary, null);
+    await api(25, "/api/athlete/years/2024/story.png", "GET", undefined, 404);
+  } finally { mock.timers.reset(); }
+  console.log("PASS winter and year PNG, signed Telegram links, partial archive, corrections and season end");
+}
+
 async function longPeriod() {
   await q(`insert into workouts(user_id,source,source_activity_id,name,sport_type,
     start_date,distance_meters,moving_time_seconds,elapsed_time_seconds)
@@ -396,7 +449,7 @@ try {
   await ensureSchema();
   await app.register(cookie);
   await app.register(jwt, { secret: process.env.JWT_SECRET });
-  for (const routes of [authRoutes, trainerRoutes, athleteRoutes, adminRoutes]) await app.register(routes);
+  for (const routes of [authRoutes, trainerRoutes, athleteRoutes, adminRoutes, storyLinkRoutes]) await app.register(routes);
   await q(`insert into users(id,username,full_name,role,password_hash,telegram_notifications_enabled,telegram_chat_id)
     values (11,'coach','Тренер','trainer','test',true,'111'),(12,'other','Другой','trainer','test',false,'222')`);
   await q(`insert into users(id,username,full_name,role,password_hash,coach_id)
@@ -410,6 +463,7 @@ try {
   await calendar();
   await routeEdits();
   await longPeriod();
+  await yearStories();
   await api(21, "/api/auth/health/settings", "PUT", { consent: true });
   await saveLabFile(21, { takenOn: "2026-07-12", buffer: Buffer.from("backup-sample"),
     mime: "application/pdf", title: null, originalName: null });

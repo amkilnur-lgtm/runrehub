@@ -3,11 +3,13 @@ import { FastifyInstance, FastifyReply } from "fastify";
 import { config } from "../config.js";
 import { pool } from "./db.js";
 import { buildStoryCardPng } from "./telegram-notifications.js";
+import { buildYearStoryPng } from "./athlete-year.js";
 import { buildMonthStoryPng, isCompletedMonth } from "./athlete-month.js";
 
 const STORY_LINK_TTL = "15m";
 
 type StoryToken = { kind: "story"; workoutId: number } |
+  { kind: "year-story"; userId: number; year: string } |
   { kind: "month-story"; userId: number; month: string };
 
 // Подписываем тем же секретом, что и сессии, но с отдельным kind: сессионный
@@ -26,6 +28,10 @@ export function signMonthStoryLink(reply: FastifyReply, userId: number, month: s
   return signPngLink(reply, { kind: "month-story", userId, month });
 }
 
+export function signYearStoryLink(reply: FastifyReply, userId: number, year: string) {
+  return signPngLink(reply, { kind: "year-story", userId, year });
+}
+
 export async function storyLinkRoutes(app: FastifyInstance) {
   app.get(
     "/api/story.png",
@@ -37,6 +43,11 @@ export async function storyLinkRoutes(app: FastifyInstance) {
         payload = app.jwt.verify<StoryToken>(token);
       } catch {
         return reply.code(404).send({ message: "Ссылка устарела" });
+      }
+      if (payload?.kind === "year-story" && Number.isSafeInteger(payload.userId) && /^[1-9]\d{3}$/.test(payload.year)) {
+        const png = await buildYearStoryPng(payload.userId, payload.year);
+        if (!png) return reply.code(404).send({ message: "За этот год нет пробежек" });
+        return reply.header("Content-Type", "image/png").header("Cache-Control", "private, no-store").send(png);
       }
       if (payload?.kind === "month-story" && Number.isSafeInteger(payload.userId) && isCompletedMonth(payload.month)) {
         const png = await buildMonthStoryPng(payload.userId, payload.month);

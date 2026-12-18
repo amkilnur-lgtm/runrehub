@@ -6,7 +6,9 @@ import { z } from "zod";
 import { getAthleteTrends } from "../lib/athlete-trends.js";
 import { requireAuth, requireRole } from "../lib/auth.js";
 import { buildStoryCardPng } from "../lib/telegram-notifications.js";
-import { signMonthStoryLink, signStoryLink } from "../lib/story-links.js";
+import { holidayYear } from "../lib/story-season.js";
+import { buildYearStoryPng, getAthleteYear } from "../lib/athlete-year.js";
+import { signMonthStoryLink, signStoryLink, signYearStoryLink } from "../lib/story-links.js";
 import { buildMonthStoryPng, getAthleteMonth, isCompletedMonth, lastCompletedMonth } from "../lib/athlete-month.js";
 import { getFitnessSummaries } from "../lib/fitness.js";
 import { getWorkoutFeeling, saveWorkoutFeeling, workoutFeelingSchema } from "../lib/workout-feeling.js";
@@ -283,6 +285,27 @@ export async function athleteRoutes(app: FastifyInstance) {
     return { url: await signMonthStoryLink(reply, request.user.id, month) };
   });
 
+  app.get(
+    "/api/athlete/years/:year/story.png",
+    { preHandler: requireAuth, config: { rateLimit: { max: 12, timeWindow: "1 minute" } } },
+    async (request, reply) => {
+      requireRole(request, ["athlete"]);
+      const { year } = request.params as { year: string };
+      if (year !== holidayYear(new Date())) return reply.code(404).send({ message: "Итоги года недоступны" });
+      const png = await buildYearStoryPng(request.user.id, year);
+      if (!png) return reply.code(404).send({ message: "За этот год нет пробежек" });
+      return reply.header("Content-Type", "image/png").header("Cache-Control", "private, no-store").send(png);
+    }
+  );
+
+  app.get("/api/athlete/years/:year/story-link", { preHandler: requireAuth }, async (request, reply) => {
+    requireRole(request, ["athlete"]);
+    const { year } = request.params as { year: string };
+    if (year !== holidayYear(new Date())) return reply.code(404).send({ message: "Итоги года недоступны" });
+    if (!await getAthleteYear(request.user.id, year)) return reply.code(404).send({ message: "За этот год нет пробежек" });
+    return { url: await signYearStoryLink(reply, request.user.id, year) };
+  });
+
   app.get("/api/athlete/dashboard", { preHandler: requireAuth }, async (request, reply) => {
     requireRole(request, ["athlete"]);
     const query = workoutCursorQuerySchema.parse(request.query);
@@ -293,7 +316,9 @@ export async function athleteRoutes(app: FastifyInstance) {
     const beforeId = query.beforeId ?? null;
     const hasCursor = beforeDate !== null && beforeId !== null;
 
-    const [profileResult, workoutsResult, statsResult, monthSummary] = await Promise.all([
+    const now = new Date();
+    const year = holidayYear(now);
+    const [profileResult, workoutsResult, statsResult, monthSummary, yearSummary] = await Promise.all([
       pool.query(
         `
           select
@@ -384,7 +409,8 @@ export async function athleteRoutes(app: FastifyInstance) {
         `,
         [request.user.id]
       ),
-      hasCursor ? null : getAthleteMonth(request.user.id, lastCompletedMonth())
+      hasCursor ? null : getAthleteMonth(request.user.id, lastCompletedMonth(now)),
+      hasCursor || !year ? null : getAthleteYear(request.user.id, year)
     ]);
 
     const workouts = workoutsResult.rows;
@@ -394,6 +420,13 @@ export async function athleteRoutes(app: FastifyInstance) {
     return {
       athlete: profileResult.rows[0],
       highlights,
+      yearSummary: yearSummary && {
+        year: yearSummary.year,
+        period: yearSummary.period,
+        distanceMeters: yearSummary.distanceMeters,
+        movingTimeSeconds: yearSummary.movingTimeSeconds,
+        workoutCount: yearSummary.workoutCount
+      },
       monthSummary: monthSummary && {
         month: monthSummary.month,
         distanceMeters: monthSummary.distanceMeters,
