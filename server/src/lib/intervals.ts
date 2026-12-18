@@ -466,9 +466,16 @@ async function fetchActivityLaps(apiKey: string, activityId: string) {
     `/activity/${encodeURIComponent(activityId)}/intervals`
   );
   if (!response.ok) throw new Error(`INTERVALS_LAPS_FAILED status=${response.status}`);
-  const payload = (await response.json()) as { icu_intervals?: IntervalsLap[] };
-  if (!Array.isArray(payload.icu_intervals)) throw new Error("INTERVALS_LAPS_INVALID");
-  return payload.icu_intervals.filter((lap) => !isRemainderLap(lap));
+  const payload = (await response.json()) as { id?: string; icu_intervals?: IntervalsLap[] | null } | null;
+  const laps = payload?.icu_intervals;
+  // Ручные записи и некоторые записи часов приходят без разбивки, даже с потоками.
+  // Только явный null для этой активности допустим. [] означает удалить круги.
+  if (laps === null && payload?.id === activityId) return null;
+  if ((payload?.id !== undefined && payload.id !== activityId) || !Array.isArray(laps) ||
+      laps.some(lap => !lap || (typeof lap.distance !== "number" && typeof lap.elapsed_time !== "number"))) {
+    throw new Error("INTERVALS_LAPS_INVALID");
+  }
+  return laps.filter((lap) => !isRemainderLap(lap));
 }
 
 async function isDeletedActivity(userId: number, activity: IntervalsActivity) {
@@ -584,8 +591,10 @@ async function syncSingleIntervalsActivity(userId: number, apiKey: string, activ
     workoutId = workoutResult.rows[0].id as number;
     isNewWorkout = workoutResult.rows[0].inserted === true;
 
-    await client.query(`delete from workout_laps where workout_id = $1`, [workoutId]);
-    if (laps.length > 0) {
+    if (laps !== null) {
+      await client.query(`delete from workout_laps where workout_id = $1`, [workoutId]);
+    }
+    if (laps?.length) {
       await client.query(
         `
           insert into workout_laps (
@@ -620,8 +629,10 @@ async function syncSingleIntervalsActivity(userId: number, apiKey: string, activ
       );
     }
 
-    await saveActivityStreams(workoutId, streamsData.streams, client);
-    await applyLapElevationChanges(workoutId, streamsData.streams.altitude, client);
+    if (isNewWorkout || laps !== null || Object.values(streamsData.streams).some(series => series.length)) {
+      await saveActivityStreams(workoutId, streamsData.streams, client);
+    }
+    if (laps?.length) await applyLapElevationChanges(workoutId, streamsData.streams.altitude, client);
     if (streamsData.deviceElevationGain !== null) {
       await client.query(`update workouts set elevation_gain = $2 where id = $1`, [workoutId, streamsData.deviceElevationGain]);
     }

@@ -1,3 +1,5 @@
+import { setTelegramTheme } from "./theme";
+
 // Mini App: Telegram открывает сайт с подписанными данными пользователя в адресе
 // (#tgWebAppData=...). Забираем их при старте, пока роутер не трогал адрес, и
 // держим в sessionStorage, чтобы вход пережил перезагрузку страницы внутри Telegram.
@@ -94,7 +96,7 @@ if (isTelegramMiniApp) {
     webApp?.expand();
     if (!webApp) return;
     const applyTheme = () => {
-      if (webApp.colorScheme) document.documentElement.dataset.theme = webApp.colorScheme;
+      setTelegramTheme(webApp.colorScheme);
     };
     applyTheme();
     webApp.onEvent?.("themeChanged", applyTheme);

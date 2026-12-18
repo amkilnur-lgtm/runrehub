@@ -51,6 +51,12 @@ global.fetch = async (url, opts) => {
     }
     if (pathname.endsWith("/" + failure)) return new Response("", { status: 503 });
     if (failure === "malformed" && pathname.endsWith("/intervals")) return Response.json({});
+    if (failure === "badLap" && pathname.endsWith("/intervals")) return Response.json({ icu_intervals: [{}] });
+    if (failure === "wrongId" && pathname.endsWith("/intervals")) return Response.json({ id: "other", icu_intervals: null });
+    if (failure === "manual" && pathname.endsWith("/streams")) return Response.json([]);
+    if (["manual", "noLaps"].includes(failure) && pathname.endsWith("/intervals")) {
+      return Response.json({ id: "run1", analyzed: false, icu_intervals: null, icu_groups: null });
+    }
   }
   if (pathname.endsWith("/intervals")) return Response.json({ icu_intervals: failure === "empty" ? [] : laps });
   if (pathname.endsWith("/streams")) return Response.json(streams);
@@ -115,27 +121,48 @@ async function privacy() {
 
 async function importRuns() {
   await connectIntervalsAccount(21, "i21", "demo");
-  const sync = () => syncIntervalsLatestActivities(21);
-  assert.equal((await sync()).imported, 1);
+  const sync = () => syncIntervalsLatestActivities(21, { forceDeep: true });
   const snapshot = () => q(`select w.id,w.name,s.time_stream,s.fetched_at,ic.last_synced_at,
     (select array_agg(id order by id) from workout_laps where workout_id=w.id) as laps
     from workouts w join workout_streams s on s.workout_id=w.id
     join intervals_connections ic on ic.user_id=w.user_id where w.source_activity_id='run1'`);
+  failure = "manual";
+  assert.equal((await sync()).imported, 1);
+  assert.deepEqual((await snapshot())[0].time_stream, []);
+  failure = "noLaps";
+  assert.equal((await sync()).imported, 0);
+  const [unsegmented] = await snapshot();
+  assert.equal(unsegmented.laps, null);
+  assert.deepEqual(unsegmented.time_stream, [0, 10, 20]);
+  failure = "";
+  assert.equal((await sync()).imported, 0);
   const before = await snapshot();
   assert.equal(before[0].laps.length, 2);
   const second = { ...run, id: "run2", start_date: new Date(Date.now() - 300000).toISOString() };
   feed = [{ ...run, name: "Изменено" }, second];
-  for (failure of ["rate", "intervals", "streams", "malformed"]) {
+  for (failure of ["rate", "intervals", "streams", "malformed", "badLap", "wrongId"]) {
     await assert.rejects(sync(), /INTERVALS_/);
     assert.deepEqual(await snapshot(), before);
     if (failure === "rate") assert.equal(retries, 8);
   }
   assert.equal((await q("select id from workouts")).length, 2);
+  failure = "manual";
+  const recovered = await sync();
+  assert.equal(recovered.imported, 0);
+  const [after] = await snapshot();
+  assert.deepEqual(after.laps, before[0].laps);
+  assert.deepEqual(after.time_stream, before[0].time_stream);
+  const [connection] = await q("select last_deep_synced_at, last_sync_error from intervals_connections where user_id=21");
+  assert.equal(connection.last_sync_error, null);
+  assert.equal(connection.last_deep_synced_at.toISOString(), recovered.finishedAt);
+  assert.equal(after.last_synced_at.toISOString(), recovered.finishedAt);
+  console.log("PASS deep sync with explicit null laps, with and without streams, previous laps preserved");
+  const updated = await snapshot();
   // Сбой записи после обновления кругов должен откатить всю тренировку.
   await q("alter table workout_streams add constraint simulated_failure check (false) not valid");
   failure = "";
   await assert.rejects(sync(), /simulated_failure/);
-  assert.deepEqual(await snapshot(), before);
+  assert.deepEqual(await snapshot(), updated);
   await q("alter table workout_streams drop constraint simulated_failure");
   assert.equal((await sync()).imported, 0);
   assert.equal((await snapshot())[0].name, "Изменено");

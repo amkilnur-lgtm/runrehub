@@ -87,7 +87,7 @@ Manrope везде; Unbounded только в карточках для Telegram
 
 ## Telegram Mini App
 
-Тема берётся из Telegram (`colorScheme`, `themeChanged`), переключателя темы внутри нет. Назад — нативная `BackButton`. Отправка комментария — MainButton с `showProgress()`; пока в поле есть текст, включён `enableClosingConfirmation()`. Цвета шапки, фона и нижней панели задаются через `setHeaderColor` / `setBackgroundColor` / `setBottomBarColor`. Высота — `var(--tg-viewport-stable-height, 100dvh)`, отступы — по safe area. Полноэкранный режим не включаем. Таб-бар прячем, когда видны MainButton или клавиатура. При горизонтальной прокрутке таблиц вызываем `disableVerticalSwipes()`.
+С 18.12.2026 в профилях спортсмена и тренера доступен выбор темы. «Авто» следует Telegram (`colorScheme`, `themeChanged`), в браузере — системе. «Светлая» и «Тёмная» сохраняются на устройстве и имеют приоритет. Назад — нативная `BackButton`. Отправка комментария — MainButton с `showProgress()`; пока в поле есть текст, включён `enableClosingConfirmation()`. Цвета шапки, фона и нижней панели задаются через `setHeaderColor` / `setBackgroundColor` / `setBottomBarColor`. Высота — `var(--tg-viewport-stable-height, 100dvh)`, отступы — по safe area. Полноэкранный режим не включаем. Таб-бар прячем, когда видны MainButton или клавиатура. При горизонтальной прокрутке таблиц вызываем `disableVerticalSwipes()`.
 
 ## Процесс
 

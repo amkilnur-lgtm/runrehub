@@ -4929,8 +4929,10 @@ button.back-link::before { content: "‹ "; }
 .user-avatar.me-photo { width: 88px; height: 88px; font-size: 28px; }
 .avatar-cam { position: absolute; right: -2px; bottom: -2px; width: 30px; height: 30px; border-radius: 50%; background: var(--surface); color: var(--ink); display: grid; place-items: center; box-shadow: 0 0 0 2px var(--bg), 0 1px 3px rgba(0,0,0,.12); }
 .avatar-menu.is-photo .avatar-menu-popover { left: 50%; right: auto; transform: translateX(-50%); }
-.me-theme { width: auto; flex: none; }
-.me-theme button { padding: 6px 10px; font-size: 13.5px; }
+.me-theme-row { flex-wrap: wrap; }
+.me-theme-row .ds-m { min-width: max-content; }
+.me-theme { width: auto; flex: none; max-width: 100%; }
+.me-theme button { min-height: 44px; padding: 6px 8px; font-size: 13.5px; }
 .me-logout { color: var(--danger-ink); font: inherit; font-size: 15.5px; font-weight: 800; border: 0; background: none; text-align: left; width: 100%; cursor: pointer; }
 .ds-li.me-logout, button.ds-li.me-logout { color: var(--danger-ink); font-weight: 800; font-size: 15.5px; }
 /* форма загрузки анализов: длинное имя файла и поле даты не вылезают за карточку */
