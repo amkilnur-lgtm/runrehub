@@ -1,6 +1,7 @@
 import { FormEvent, Fragment, useEffect, useState } from "react";
 
 import { api } from "../api";
+import { AdminYearHistoryCard } from "../components/AdminYearHistoryCard";
 import { useToast } from "../components/ToastProvider";
 import { useApi } from "../hooks/useApi";
 const clubDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Yekaterinburg" });
@@ -872,6 +873,7 @@ export function AdminPage() {
 
       {tab === "sync" ? (
       <>
+      <AdminYearHistoryCard athletes={athletes} />
       <section className="card admin-settings-card">
         <div>
           <h2>Принудительная синхронизация COROS</h2>

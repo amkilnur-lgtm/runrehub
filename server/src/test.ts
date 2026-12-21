@@ -1138,4 +1138,71 @@ await runTest("interval detector: indoor run without GPS is labelled by rep time
   assert.ok(structure.sets.every((set) => set.by_time));
 });
 
+await runTest("year history reconciliation classifies matched, excluded, conflict, missing and club timezone", async () => {
+  const { classifyYearActivities } = await import("./lib/year-history.js");
+  const baseAct = {
+    strava_id: null,
+    type: "Run",
+    name: "Пробежка",
+    distance: 10000,
+    moving_time: 3000,
+    elapsed_time: 3050,
+    total_elevation_gain: 50,
+    average_speed: 3.33,
+    average_heartrate: 145,
+    max_heartrate: 165,
+    gap: null,
+    average_cadence: null,
+    average_stride: null,
+    icu_training_load: null,
+    device_name: "COROS PACE 3"
+  };
+
+  const summary = classifyYearActivities(
+    [
+      // 31.12.2025 20:00 UTC = 01.01.2026 01:00 по Екатеринбургу -> январь 2026 (missing)
+      { ...baseAct, id: "i_jan_new", start_date: "2025-12-31T20:00:00Z", name: "Новогодняя", distance: 5000, moving_time: 1500 },
+      // Уже в БД по intervals source_activity_id -> matched
+      { ...baseAct, id: "i_matched", start_date: "2026-07-05T05:00:00Z", distance: 12000, moving_time: 3600 },
+      // Уже в БД по strava_id -> matched
+      { ...baseAct, id: "i_strava_match", strava_id: "999001", start_date: "2026-04-10T06:00:00Z", distance: 8000, moving_time: 2400 },
+      // Спорная пара: нет strava_id, но старт отличается на 4 минуты и дистанция близка к Strava-записи в БД -> conflict
+      { ...baseAct, id: "i_conflict", start_date: "2026-05-12T06:04:00Z", distance: 10150, moving_time: 3020 },
+      // Удалена ранее -> excluded
+      { ...baseAct, id: "i_deleted", start_date: "2026-02-14T07:00:00Z", distance: 6000, moving_time: 1800 }
+    ],
+    [
+      {
+        id: 10, source: "intervals", source_activity_id: "i_matched", strava_activity_id: null,
+        name: "Июль", start_date: "2026-07-05T05:00:00Z", distance_meters: 12000, moving_time_seconds: 3600,
+        corrected_distance_meters: 12500, corrected_moving_time_seconds: null
+      },
+      {
+        id: 11, source: "strava", source_activity_id: null, strava_activity_id: "999001",
+        name: "Апрель", start_date: "2026-04-10T06:00:00Z", distance_meters: 8000, moving_time_seconds: 2400,
+        corrected_distance_meters: null, corrected_moving_time_seconds: null
+      },
+      {
+        id: 12, source: "strava", source_activity_id: null, strava_activity_id: "999002",
+        name: "Май Strava", start_date: "2026-05-12T06:00:00Z", distance_meters: 10000, moving_time_seconds: 3000,
+        corrected_distance_meters: null, corrected_moving_time_seconds: null
+      }
+    ],
+    new Set(["i_deleted"]),
+    new Set(),
+    2026
+  );
+
+  assert.equal(summary.totals.dbCount, 3);
+  assert.equal(summary.totals.dbMeters, 30500); // учитывает corrected_distance_meters 12500
+  assert.equal(summary.totals.matchedCount, 2);
+  assert.equal(summary.totals.missingCount, 1);
+  assert.equal(summary.totals.conflictCount, 1);
+  assert.equal(summary.totals.excludedCount, 1);
+  assert.equal(summary.missing[0]!.activityId, "i_jan_new");
+  assert.equal(summary.missing[0]!.month, 1);
+  assert.equal(summary.conflicts[0]!.activityId, "i_conflict");
+  assert.equal(summary.conflicts[0]!.conflictWith?.workoutId, 12);
+});
+
 console.log("All server tests passed.");

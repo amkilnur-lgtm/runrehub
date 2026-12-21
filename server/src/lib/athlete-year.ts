@@ -55,7 +55,7 @@ export async function buildYearStoryPng(userId: number, year: string) {
   if (!summary || !user.rows[0]) return null;
   return renderYearStoryCard({
     ...summary,
-    title: `В RunRehab · ${summary.period}`,
+    title: summary.period,
     dateLabel: `Итоги ${year}`,
     athleteName: user.rows[0].full_name
   });

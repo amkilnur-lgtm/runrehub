@@ -493,7 +493,12 @@ async function isDeletedActivity(userId: number, activity: IntervalsActivity) {
   return rows.length > 0;
 }
 
-async function syncSingleIntervalsActivity(userId: number, apiKey: string, activity: IntervalsActivity) {
+async function syncSingleIntervalsActivity(
+  userId: number,
+  apiKey: string,
+  activity: IntervalsActivity,
+  options?: { skipNotification?: boolean }
+) {
   // Удалена тренером или атлетом — обратно не импортируем
   if (await isDeletedActivity(userId, activity)) {
     return { workoutId: null, isNewWorkout: false, deduped: true };
@@ -636,7 +641,7 @@ async function syncSingleIntervalsActivity(userId: number, apiKey: string, activ
     if (streamsData.deviceElevationGain !== null) {
       await client.query(`update workouts set elevation_gain = $2 where id = $1`, [workoutId, streamsData.deviceElevationGain]);
     }
-    if (isNewWorkout) await enqueueNewWorkoutTelegramNotification(workoutId, client);
+    if (isNewWorkout && !options?.skipNotification) await enqueueNewWorkoutTelegramNotification(workoutId, client);
     await client.query("COMMIT");
 
     // Авто-фикс GPS при поступлении — только явно битые заезды, не блокируя импорт
@@ -981,4 +986,63 @@ export async function syncDueIntervalsAthletes(logger?: FastifyBaseLogger) {
   }
 
   return rows.length;
+}
+
+export async function withIntervalsSyncLock<T>(
+  userId: number,
+  fn: () => Promise<T>
+): Promise<{ locked: false } | { locked: true; value: T }> {
+  const lockClient = await tryAcquireSyncLock(userId);
+  if (!lockClient) return { locked: false };
+  try {
+    return { locked: true, value: await fn() };
+  } finally {
+    await releaseSyncLock(lockClient, userId);
+  }
+}
+
+// Чтение беговых активностей за произвольный диапазон (без записи в БД и без
+// изменения SYNC_FLOOR / курсора регулярной синхронизации).
+export async function fetchIntervalsRunningActivitiesInRange(
+  userId: number,
+  oldest: Date,
+  newest: Date
+): Promise<{ icuAthleteId: string; apiKey: string; activities: IntervalsActivity[] } | null> {
+  const connection = await getConnection(userId);
+  if (!connection) return null;
+
+  const apiKey = decryptToken(connection.api_key);
+  const response = await intervalsFetch(
+    apiKey,
+    `/athlete/${encodeURIComponent(connection.icu_athlete_id)}/activities?oldest=${formatOldest(oldest)}&newest=${formatOldest(newest)}`
+  );
+  if (!response.ok) {
+    const errorBody = (await response.text()).slice(0, 500);
+    throw new Error(
+      `INTERVALS_ACTIVITIES_FAILED status=${response.status} ${response.statusText} body=${errorBody}`
+    );
+  }
+  const activities = (await response.json()) as IntervalsActivity[];
+  return {
+    icuAthleteId: connection.icu_athlete_id as string,
+    apiKey,
+    activities: activities.filter(isRunningActivity)
+  };
+}
+
+// Импорт одной отсутствующей исторической пробежки без Telegram-уведомлений.
+// Если запись уже есть в БД по (source, source_activity_id), не перезаписываем.
+export async function importHistoricalIntervalsActivity(
+  userId: number,
+  apiKey: string,
+  activity: IntervalsActivity
+) {
+  const existing = await pool.query(
+    `select id from workouts where source = 'intervals' and source_activity_id = $1 limit 1`,
+    [activity.id]
+  );
+  if (existing.rows[0]) {
+    return { workoutId: existing.rows[0].id as number, isNewWorkout: false, deduped: true };
+  }
+  return syncSingleIntervalsActivity(userId, apiKey, activity, { skipNotification: true });
 }

@@ -22,6 +22,7 @@ import {
   syncIntervalsLatestActivities,
   verifyIntervalsCredentials
 } from "../lib/intervals.js";
+import { importAthleteYearHistory, previewAthleteYearHistory } from "../lib/year-history.js";
 import { isTelegramConfigured } from "../lib/telegram.js";
 import {
   getMonthlyTelegramPreview,
@@ -80,6 +81,15 @@ const athleteReportSchema = z.object({
 
 const fitnessSummaryQuerySchema = z.object({
   weeks: z.coerce.number().int().positive().max(12).default(8)
+});
+
+const yearHistoryQuerySchema = z.object({
+  year: z.coerce.number().int().min(2020).max(2100)
+});
+
+const yearHistoryImportSchema = z.object({
+  year: z.coerce.number().int().min(2020).max(2100),
+  activityIds: z.array(z.string().min(1).max(120)).max(1000).optional()
 });
 
 export async function adminRoutes(app: FastifyInstance) {
@@ -222,6 +232,65 @@ export async function adminRoutes(app: FastifyInstance) {
     } catch (error) {
       return reply.code(502).send({
         message: error instanceof Error ? error.message.slice(0, 300) : "Ошибка форс-синка"
+      });
+    }
+  });
+
+  // Сверка годовой истории пробежек спортсмена с intervals.icu (только чтение, без записи в БД)
+  app.get("/api/admin/athletes/:id/year-history", { preHandler: requireAuth }, async (request, reply) => {
+    requireRole(request, ["admin"]);
+    const athleteUserId = parseInt((request.params as { id: string }).id, 10);
+    if (!Number.isFinite(athleteUserId)) {
+      return reply.code(400).send({ message: "Некорректный ID спортсмена" });
+    }
+    const { year } = yearHistoryQuerySchema.parse(request.query);
+    const { rows } = await pool.query(
+      `select id, full_name from users where id = $1 and role = 'athlete'`,
+      [athleteUserId]
+    );
+    if (!rows[0]) {
+      return reply.code(404).send({ message: "Спортсмен не найден" });
+    }
+    try {
+      const preview = await previewAthleteYearHistory(athleteUserId, year);
+      return {
+        athlete: { id: rows[0].id as number, fullName: rows[0].full_name as string },
+        ...preview
+      };
+    } catch (error) {
+      return reply.code(502).send({
+        message: error instanceof Error ? error.message.slice(0, 300) : "Ошибка чтения истории из intervals.icu"
+      });
+    }
+  });
+
+  // Безопасный импорт только отсутствующих пробежек за календарный год без уведомлений
+  app.post("/api/admin/athletes/:id/year-history/import", { preHandler: requireAuth }, async (request, reply) => {
+    requireRole(request, ["admin"]);
+    const athleteUserId = parseInt((request.params as { id: string }).id, 10);
+    if (!Number.isFinite(athleteUserId)) {
+      return reply.code(400).send({ message: "Некорректный ID спортсмена" });
+    }
+    const body = yearHistoryImportSchema.parse(request.body);
+    const { rows } = await pool.query(
+      `select id from users where id = $1 and role = 'athlete'`,
+      [athleteUserId]
+    );
+    if (!rows[0]) {
+      return reply.code(404).send({ message: "Спортсмен не найден" });
+    }
+    try {
+      const result = await importAthleteYearHistory(athleteUserId, body.year, body.activityIds);
+      if (!result.ok) {
+        if (result.reason === "already_running") {
+          return reply.code(409).send({ message: "Для спортсмена уже идёт синхронизация. Повторите чуть позже." });
+        }
+        return reply.code(400).send({ message: "Сначала подключите intervals.icu для спортсмена" });
+      }
+      return result;
+    } catch (error) {
+      return reply.code(502).send({
+        message: error instanceof Error ? error.message.slice(0, 300) : "Ошибка импорта годовой истории"
       });
     }
   });

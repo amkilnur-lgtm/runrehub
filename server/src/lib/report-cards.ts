@@ -719,12 +719,13 @@ export async function renderWorkoutCard(input: WorkoutCardInput) {
 
 const STORY_W = 1080;
 const STORY_H = 1920;
-const STORY_PAD = 80;
+const STORY_PAD = 78;
 const STORY_MAP_H = 1180;
-const STORY_HEADER_TOP = 225;
-const STORY_STATS_TOP = 1070;
-const STORY_LOGO_WIDTH = 402;
-const STORY_LOGO_HEIGHT = 157;
+const STORY_HEADER_TOP = 235;
+const STORY_STATS_TOP = 1045;
+const STORY_LOGO_WIDTH = 356;
+const STORY_LOGO_HEIGHT = 139;
+const STORY_TEXT_SHADOW = "0 4px 18px rgba(0,0,0,0.92), 0 2px 6px rgba(0,0,0,0.95)";
 
 let storyLogo: string | undefined;
 
@@ -876,14 +877,14 @@ function storyZonesArt(zones: ZonePercentages | null) {
 function storyStat(value: string, unit: string | null, label: string) {
   return h(
     "div",
-    { style: { flexDirection: "column", flex: 1 } },
+    { style: { flexDirection: "column" } },
     h(
       "div",
       { style: { alignItems: "baseline", gap: 8 } },
-      h("span", { style: { fontFamily: DISPLAY_FONT, fontWeight: 800, fontSize: 60, color: COLOR.text, letterSpacing: -1 } }, value),
-      unit ? h("span", { style: { fontFamily: TEXT_FONT, fontWeight: 700, fontSize: 30, color: COLOR.label } }, unit) : null
+      h("span", { style: { fontFamily: DISPLAY_FONT, fontWeight: 800, fontSize: 56, color: COLOR.text, letterSpacing: -1, textShadow: STORY_TEXT_SHADOW } }, value),
+      unit ? h("span", { style: { fontFamily: TEXT_FONT, fontWeight: 700, fontSize: 28, color: "#c4ccd9", textShadow: STORY_TEXT_SHADOW } }, unit) : null
     ),
-    h("span", { style: { fontFamily: TEXT_FONT, fontWeight: 700, fontSize: 28, color: COLOR.muted, marginTop: 6, textTransform: "uppercase", letterSpacing: 2 } }, label)
+    h("span", { style: { fontFamily: TEXT_FONT, fontWeight: 700, fontSize: 25, color: "#9da8bc", marginTop: 6, textTransform: "uppercase", letterSpacing: 2, textShadow: STORY_TEXT_SHADOW } }, label)
   );
 }
 
@@ -929,13 +930,15 @@ function monthStoryArt(input: MonthStoryInput) {
   }));
   const path = points.map(({ x, y }, index) => `${index === 0 ? "M" : "L"}${x.toFixed(2)} ${y.toFixed(2)}`).join(" ");
   const end = points.at(-1);
+  const isDec = input.month.endsWith("-12");
   return h("div", {
     style: {
-      position: "absolute", left: 0, top: 0, width: STORY_W, height: STORY_MAP_H,
-      backgroundImage: "linear-gradient(180deg, #050609 0%, #171d2a 34%, #1d2639 53%, #101219 76%, #000000 100%)"
+      position: "absolute", left: 0, top: 0, width: STORY_W, height: STORY_H,
+      backgroundImage: "linear-gradient(180deg, #050609 0%, #141c29 34%, #182132 52%, #0c0f16 76%, #000000 100%)"
     }
   },
-  h("div", { style: { position: "absolute", left: STORY_PAD, top: 426, width, flexDirection: "column" } },
+  isDec ? storyFrame("pine") : null,
+  h("div", { style: { position: "absolute", left: STORY_PAD, top: 438, width, flexDirection: "column" } },
     h("svg", { width, height: plotHeight, viewBox: `0 0 ${width} ${plotHeight}` },
       h("defs", null, h("linearGradient", { id: "month-fill", x1: "0%", y1: "0%", x2: "0%", y2: "100%" },
         h("stop", { offset: "0%", stopColor: "#f35c4e", stopOpacity: 0.28 }),
@@ -952,7 +955,7 @@ function monthStoryArt(input: MonthStoryInput) {
       end ? h("circle", { cx: end.x, cy: end.y, r: 12, fill: "#ff6b57", stroke: "#fff", strokeWidth: 4 }) : null
     ),
     h("div", { style: { width, padding: "8px 24px 0", alignItems: "center",
-      fontFamily: TEXT_FONT, fontWeight: 700, fontSize: 26, color: "#bfc3cf" } },
+      fontFamily: TEXT_FONT, fontWeight: 700, fontSize: 26, color: "#bfc6d4", textShadow: STORY_TEXT_SHADOW } },
       h("div", { style: { width: 185, flexShrink: 0 } }, h("span", null, input.firstDate)),
       h("div", { style: { flex: 1, justifyContent: "center" } }, h("span", null, "Дистанция с начала месяца")),
       h("div", { style: { width: 185, flexShrink: 0, justifyContent: "flex-end" } }, h("span", null, input.lastDate))
@@ -961,8 +964,8 @@ function monthStoryArt(input: MonthStoryInput) {
 }
 
 export function renderMonthStoryCard(input: MonthStoryInput) {
-  return renderPeriodStory(input, input.cumulativeMeters.at(-1) ?? 0, monthStoryArt(input),
-    input.month.endsWith("-12") ? "pine" : undefined);
+  // Декор хвои уже уложен под графиком внутри monthStoryArt, чтобы не перекрывать линию.
+  return renderPeriodStory(input, input.cumulativeMeters.at(-1) ?? 0, monthStoryArt(input));
 }
 
 type YearStoryInput = Pick<MonthStoryInput, "title" | "athleteName" | "dateLabel" | "movingTimeSeconds" | "workoutCount"> & {
@@ -979,50 +982,71 @@ export function renderYearStoryCard(input: YearStoryInput) {
   const peakIndex = meters.indexOf(peak);
   const peakKm = (peak / 1000).toLocaleString("ru-RU", { maximumFractionDigits: 1 });
   const art = h("div", { style: {
-    position: "absolute", left: 0, top: 0, width: STORY_W, height: STORY_MAP_H,
-    backgroundImage: "linear-gradient(180deg,#040911 0%,#17273f 54%,#000 98%)"
+    position: "absolute", left: 0, top: 0, width: STORY_W, height: STORY_H,
+    backgroundImage: "linear-gradient(180deg, #040711 0%, #0d1629 44%, #070b14 76%, #020408 100%)"
   } },
+    // Салют строго за графиком и подписями, чтобы не перекрывать данные
+    storyFrame("fireworks"),
+    // Мягкая тень-подложка без рамки за зоной графика и верхнего заголовка для идеальной читаемости
     h("div", { style: {
-      position: "absolute", left: STORY_PAD, right: STORY_PAD, top: 461, justifyContent: "space-between",
-      fontFamily: TEXT_FONT, fontWeight: 700, fontSize: 32, color: "#dce4f7"
+      position: "absolute", left: 0, top: 380, width: STORY_W, height: 640,
+      backgroundImage: "radial-gradient(ellipse at 50% 52%, rgba(4,7,16,0.72) 0%, rgba(4,7,16,0.42) 60%, rgba(4,7,16,0) 100%)"
+    } }),
+    h("div", { style: {
+      position: "absolute", left: STORY_PAD, right: STORY_PAD, top: 448, justifyContent: "space-between", alignItems: "baseline",
+      fontFamily: TEXT_FONT, fontWeight: 700, fontSize: 32, color: "#eef2f9", textShadow: STORY_TEXT_SHADOW
     } },
       h("span", null, "Километры по месяцам"),
-      peak > 0 ? h("span", { style: { color: "#ff9582" } }, `${MONTH_NAMES[peakIndex]}  ·  ${peakKm} км`) : null
+      peak > 0 ? h("span", { style: { fontSize: 30, color: "#ff8c78", textShadow: STORY_TEXT_SHADOW } }, `${MONTH_NAMES[peakIndex]} · ${peakKm} км`) : null
     ),
     h("div", { style: {
-      position: "absolute", left: STORY_PAD, right: STORY_PAD, top: 547, height: 407,
+      position: "absolute", left: STORY_PAD, right: STORY_PAD, top: 520, height: 445,
       alignItems: "flex-end", justifyContent: "space-between"
-    } }, ...meters.map((value, index) =>
-      h("div", { style: {
-        flexDirection: "column", alignItems: "center", width: 65, gap: 16,
-        fontFamily: TEXT_FONT, fontWeight: 700, fontSize: 25, color: "#cdd8ea"
+    } }, ...meters.map((value, index) => {
+      const isPeak = value > 0 && index === peakIndex;
+      const barKm = Math.round(value / 1000);
+      return h("div", { style: {
+        flexDirection: "column", alignItems: "center", width: 64, gap: 14,
+        fontFamily: TEXT_FONT, fontWeight: 700, fontSize: 25, color: isPeak ? "#ffffff" : "#b8c4d8"
       } },
+        isPeak ? h("span", { style: { fontSize: 23, color: "#ff8c7a", textShadow: STORY_TEXT_SHADOW } }, String(barKm)) : null,
         value > 0 ? h("div", { style: {
-          height: Math.max(2, 332 * value / peak), width: 51, borderRadius: 12,
-          backgroundImage: index === peakIndex ? "linear-gradient(180deg,#ff886b,#e84033)"
-            : "linear-gradient(180deg,#b6d2ff,#4164aa)"
-        } }) : h("span", null, "—"),
-        h("span", null, MONTH_LABELS[index])
-      )
-    ))
+          height: Math.max(8, Math.round(315 * value / peak)), width: 48, borderRadius: 12,
+          backgroundImage: isPeak
+            ? "linear-gradient(180deg, #ff8670 0%, #e5463a 100%)"
+            : "linear-gradient(180deg, rgba(255,226,184,0.72) 0%, rgba(168,186,220,0.28) 100%)"
+        } }) : h("div", { style: { width: 48, height: 6, borderRadius: 3, backgroundColor: "rgba(255,255,255,0.18)" } }),
+        h("span", { style: { textShadow: STORY_TEXT_SHADOW } }, MONTH_LABELS[index])
+      );
+    }))
   );
-  return renderPeriodStory(input, meters.reduce((sum, value) => sum + value, 0), art, "fireworks");
+  return renderPeriodStory(input, meters.reduce((sum, value) => sum + value, 0), art);
+}
+
+function formatStoryPeriodDistance(meters: number) {
+  const km = Math.max(0, meters) / 1000;
+  const formatted = km >= 1000
+    ? new Intl.NumberFormat("ru-RU", { useGrouping: true, maximumFractionDigits: 0 }).format(Math.round(km))
+    : new Intl.NumberFormat("ru-RU", { useGrouping: true, minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(km);
+  // Обычный пробел для satori-метрик: U+00A0 в некоторых шрифтах шире или ведёт себя иначе
+  return formatted.replace(/\u00a0/g, " ");
 }
 
 function renderPeriodStory(
   input: MonthStoryInput | YearStoryInput, distanceMeters: number, art: Node, decoration?: StoryDecoration
 ) {
-  const distance = new Intl.NumberFormat("ru-RU", { useGrouping: false, minimumFractionDigits: 1, maximumFractionDigits: 1 })
-    .format(distanceMeters / 1000);
+  const distance = formatStoryPeriodDistance(distanceMeters);
   const speed = input.movingTimeSeconds > 0 ? distanceMeters / input.movingTimeSeconds : null;
   const hours = Math.floor(input.movingTimeSeconds / 3600);
   const minutes = Math.floor(input.movingTimeSeconds / 60) % 60;
-  const duration = hours > 0 ? `${hours}:${String(minutes).padStart(2, "0")}` : formatClock(input.movingTimeSeconds);
+  const durationStat = hours > 0
+    ? storyStat(String(hours), minutes > 0 ? `ч ${minutes} м` : "ч", "время")
+    : storyStat(formatClock(input.movingTimeSeconds), null, "время");
   const plural = new Intl.PluralRules("ru-RU").select(input.workoutCount);
   const countLabel = plural === "one" ? "пробежка" : plural === "few" ? "пробежки" : "пробежек";
   return renderStoryLayout(input, distance, art, [
     storyStat(formatPaceValue(speed), "/км", "темп"),
-    storyStat(duration, null, "время"),
+    durationStat,
     storyStat(String(input.workoutCount), null, countLabel)
   ], decoration);
 }
@@ -1034,39 +1058,69 @@ async function renderStoryLayout(
   stats: Child[],
   decoration?: StoryDecoration
 ) {
-  const distanceSize = distance.length >= 6 ? Math.floor(948 / distance.length) : distance.length >= 5 ? 200 : distance.length === 4 ? 236 : 270;
-  const titleSize = input.title.length > 30 ? 32 : 38;
+  const compactLen = distance.replace(/\s+/g, "").length;
+  const distanceSize = compactLen >= 6 ? Math.floor(920 / compactLen) : compactLen >= 5 ? 196 : compactLen === 4 ? 216 : 252;
+  const titleSize = input.title.length > 30 ? 31 : 35;
+  const isYearHeading = /^Итоги\s+\d{4}$/i.test(input.dateLabel);
+
+  const distanceParts = distance.split(" ");
 
   const tree = h(
     "div",
     { style: { position: "relative", width: STORY_W, height: STORY_H, backgroundColor: COLOR.bg, flexDirection: "column" } },
     art,
     decoration ? storyFrame(decoration) : null,
-    // шапка ниже зоны интерфейса сторис: бренд крупно, справа дата
+    // Мягкий тёмный ореол без рамки за правой надписью шапки — чтобы «Итоги 2026» / дата читались поверх салюта и огней
+    h("div", {
+      style: {
+        position: "absolute", right: 20, top: STORY_HEADER_TOP - 28, width: 480, height: 190,
+        backgroundImage: "radial-gradient(ellipse at 65% 50%, rgba(4,6,14,0.78) 0%, rgba(4,6,14,0.45) 48%, rgba(4,6,14,0) 78%)"
+      }
+    }),
+    // шапка ниже зоны интерфейса сторис: бренд крупно, справа дата / «Итоги 2026» без рамки с мягкой тенью
     h(
       "div",
       { style: { position: "absolute", left: STORY_PAD, right: STORY_PAD, top: STORY_HEADER_TOP, justifyContent: "space-between", alignItems: "center" } },
       h("img", { src: getStoryLogo(), width: STORY_LOGO_WIDTH, height: STORY_LOGO_HEIGHT }),
-      h("span", { style: { fontFamily: TEXT_FONT, fontWeight: 700, fontSize: 32, color: "rgba(255,255,255,0.85)" } }, input.dateLabel)
+      h(
+        "span",
+        {
+          style: {
+            fontFamily: isYearHeading ? DISPLAY_FONT : TEXT_FONT,
+            fontWeight: isYearHeading ? 800 : 700,
+            fontSize: isYearHeading ? 42 : 40,
+            letterSpacing: isYearHeading ? -1 : 0,
+            color: isYearHeading ? "#fff7eb" : "#ffffff",
+            textShadow: "0 4px 22px rgba(0,0,0,0.95), 0 2px 8px rgba(0,0,0,0.98)"
+          }
+        },
+        input.dateLabel
+      )
     ),
     // нижний блок с цифрами
     h(
       "div",
       { style: { position: "absolute", left: STORY_PAD, right: STORY_PAD, top: STORY_STATS_TOP, flexDirection: "column" } },
-      h("span", { style: { fontFamily: TEXT_FONT, fontWeight: 800, fontSize: input.athleteName.length > 32 ? 36 : 46, color: COLOR.text, maxWidth: STORY_W - STORY_PAD * 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } }, input.athleteName),
+      h("span", { style: { fontFamily: TEXT_FONT, fontWeight: 700, fontSize: input.athleteName.length > 32 ? 36 : 45, color: COLOR.text, maxWidth: STORY_W - STORY_PAD * 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", textShadow: STORY_TEXT_SHADOW } }, input.athleteName),
       h(
         "span",
-        { style: { fontFamily: TEXT_FONT, fontWeight: 700, fontSize: titleSize, color: COLOR.label, marginTop: 2, maxWidth: STORY_W - STORY_PAD * 2, overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis" } },
+        { style: { fontFamily: TEXT_FONT, fontWeight: 500, fontSize: titleSize, color: "#c4ccd9", marginTop: 4, maxWidth: STORY_W - STORY_PAD * 2, overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis", textShadow: STORY_TEXT_SHADOW } },
         input.title
       ),
       h(
         "div",
-        { style: { alignItems: "baseline", gap: 24, marginTop: 8 } },
-        h("span", { style: { fontFamily: DISPLAY_FONT, fontWeight: 800, fontSize: distanceSize, lineHeight: 1, color: COLOR.text, letterSpacing: -6 } }, distance),
-        h("span", { style: { fontFamily: DISPLAY_FONT, fontWeight: 800, fontSize: 72, color: COLOR.accent } }, "км")
+        { style: { alignItems: "baseline", gap: 22, marginTop: 14 } },
+        h(
+          "div",
+          { style: { alignItems: "baseline", gap: 18 } },
+          ...distanceParts.map((part) =>
+            h("span", { style: { fontFamily: DISPLAY_FONT, fontWeight: 800, fontSize: distanceSize, lineHeight: 1, color: COLOR.text, letterSpacing: -6, textShadow: STORY_TEXT_SHADOW } }, part)
+          )
+        ),
+        h("span", { style: { fontFamily: DISPLAY_FONT, fontWeight: 800, fontSize: 68, color: COLOR.accent, textShadow: STORY_TEXT_SHADOW } }, "км")
       ),
-      h("div", { style: { width: 120, height: 10, borderRadius: 5, backgroundColor: COLOR.accent, marginTop: 30, marginBottom: 40 } }),
-      h("div", { style: { gap: 24 } }, ...stats)
+      h("div", { style: { width: "100%", height: 2, backgroundColor: "rgba(255,255,255,0.16)", marginTop: 30, marginBottom: 30 } }),
+      h("div", { style: { justifyContent: "space-between", gap: 20 } }, ...stats)
     )
   );
 
