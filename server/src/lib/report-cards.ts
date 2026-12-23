@@ -855,11 +855,11 @@ function storyZonesArt(zones: ZonePercentages | null) {
     zones
       ? h(
           "div",
-          { style: { position: "absolute", left: STORY_PAD, top: 918, flexDirection: "column", gap: 14, fontFamily: TEXT_FONT, fontWeight: 700 } },
-          h("span", { style: { fontSize: 30, color: COLOR.text } }, "Время в пульсовых зонах"),
+          { style: { position: "absolute", left: STORY_PAD, top: 904, flexDirection: "column", gap: 14, fontFamily: TEXT_FONT, fontWeight: 700 } },
+          h("span", { style: { fontSize: 34, color: COLOR.text, textShadow: STORY_TEXT_SHADOW } }, "Время в пульсовых зонах"),
           h(
             "div",
-            { style: { gap: 28, fontSize: 26, color: COLOR.label } },
+            { style: { gap: 28, fontSize: 30, color: "#d0d7e3", textShadow: STORY_TEXT_SHADOW } },
             ...zones.map(({ label }, index) =>
               h(
                 "div",
@@ -881,10 +881,28 @@ function storyStat(value: string, unit: string | null, label: string) {
     h(
       "div",
       { style: { alignItems: "baseline", gap: 8 } },
-      h("span", { style: { fontFamily: DISPLAY_FONT, fontWeight: 800, fontSize: 56, color: COLOR.text, letterSpacing: -1, textShadow: STORY_TEXT_SHADOW } }, value),
-      unit ? h("span", { style: { fontFamily: TEXT_FONT, fontWeight: 700, fontSize: 28, color: "#c4ccd9", textShadow: STORY_TEXT_SHADOW } }, unit) : null
+      h("span", { style: { fontFamily: DISPLAY_FONT, fontWeight: 800, fontSize: 58, color: COLOR.text, letterSpacing: -1, textShadow: STORY_TEXT_SHADOW } }, value),
+      unit ? h("span", { style: { fontFamily: TEXT_FONT, fontWeight: 700, fontSize: 28, color: "#c8d0de", textShadow: STORY_TEXT_SHADOW } }, unit) : null
     ),
-    h("span", { style: { fontFamily: TEXT_FONT, fontWeight: 700, fontSize: 25, color: "#9da8bc", marginTop: 6, textTransform: "uppercase", letterSpacing: 2, textShadow: STORY_TEXT_SHADOW } }, label)
+    h("span", { style: { fontFamily: TEXT_FONT, fontWeight: 700, fontSize: 29, color: "#b6c1d4", marginTop: 8, textTransform: "uppercase", letterSpacing: 1.5, textShadow: STORY_TEXT_SHADOW } }, label)
+  );
+}
+
+function storyHoursMinutesStat(hours: number, minutes: number, label: string) {
+  const numStyle = { fontFamily: DISPLAY_FONT, fontWeight: 800, fontSize: 54, color: COLOR.text, letterSpacing: -1, textShadow: STORY_TEXT_SHADOW };
+  const unitStyle = { fontFamily: TEXT_FONT, fontWeight: 700, fontSize: 28, color: "#c8d0de", textShadow: STORY_TEXT_SHADOW };
+  return h(
+    "div",
+    { style: { flexDirection: "column" } },
+    h(
+      "div",
+      { style: { alignItems: "baseline", gap: 6 } },
+      h("span", { style: numStyle }, String(hours)),
+      h("span", { style: { ...unitStyle, marginRight: minutes > 0 ? 8 : 0 } }, "ч"),
+      minutes > 0 ? h("span", { style: numStyle }, String(minutes)) : null,
+      minutes > 0 ? h("span", { style: unitStyle }, "м") : null
+    ),
+    h("span", { style: { fontFamily: TEXT_FONT, fontWeight: 700, fontSize: 29, color: "#b6c1d4", marginTop: 8, textTransform: "uppercase", letterSpacing: 1.5, textShadow: STORY_TEXT_SHADOW } }, label)
   );
 }
 
@@ -954,11 +972,11 @@ function monthStoryArt(input: MonthStoryInput) {
       ),
       end ? h("circle", { cx: end.x, cy: end.y, r: 12, fill: "#ff6b57", stroke: "#fff", strokeWidth: 4 }) : null
     ),
-    h("div", { style: { width, padding: "8px 24px 0", alignItems: "center",
-      fontFamily: TEXT_FONT, fontWeight: 700, fontSize: 26, color: "#bfc6d4", textShadow: STORY_TEXT_SHADOW } },
-      h("div", { style: { width: 185, flexShrink: 0 } }, h("span", null, input.firstDate)),
-      h("div", { style: { flex: 1, justifyContent: "center" } }, h("span", null, "Дистанция с начала месяца")),
-      h("div", { style: { width: 185, flexShrink: 0, justifyContent: "flex-end" } }, h("span", null, input.lastDate))
+    h("div", { style: { width, padding: "12px 16px 0", alignItems: "center",
+      fontFamily: TEXT_FONT, fontWeight: 700, fontSize: 30, color: "#d2d9e6", textShadow: STORY_TEXT_SHADOW } },
+      h("div", { style: { width: 210, flexShrink: 0 } }, h("span", null, input.firstDate)),
+      h("div", { style: { flex: 1, justifyContent: "center" } }, h("span", { style: { color: "#b6c1d4" } }, "За месяц")),
+      h("div", { style: { width: 210, flexShrink: 0, justifyContent: "flex-end" } }, h("span", null, input.lastDate))
     )
   ));
 }
@@ -993,25 +1011,25 @@ export function renderYearStoryCard(input: YearStoryInput) {
       backgroundImage: "radial-gradient(ellipse at 50% 52%, rgba(4,7,16,0.72) 0%, rgba(4,7,16,0.42) 60%, rgba(4,7,16,0) 100%)"
     } }),
     h("div", { style: {
-      position: "absolute", left: STORY_PAD, right: STORY_PAD, top: 448, justifyContent: "space-between", alignItems: "baseline",
-      fontFamily: TEXT_FONT, fontWeight: 700, fontSize: 32, color: "#eef2f9", textShadow: STORY_TEXT_SHADOW
+      position: "absolute", left: STORY_PAD, right: STORY_PAD, top: 420, flexDirection: "column", gap: 6,
+      fontFamily: TEXT_FONT, fontWeight: 700, textShadow: STORY_TEXT_SHADOW
     } },
-      h("span", null, "Километры по месяцам"),
-      peak > 0 ? h("span", { style: { fontSize: 30, color: "#ff8c78", textShadow: STORY_TEXT_SHADOW } }, `${MONTH_NAMES[peakIndex]} · ${peakKm} км`) : null
+      h("span", { style: { fontSize: 36, color: "#f2f5fb" } }, "Километры по месяцам"),
+      peak > 0 ? h("span", { style: { fontSize: 30, color: "#ff8c78" } }, `Лучший месяц: ${MONTH_NAMES[peakIndex]} · ${peakKm} км`) : null
     ),
     h("div", { style: {
-      position: "absolute", left: STORY_PAD, right: STORY_PAD, top: 520, height: 445,
+      position: "absolute", left: STORY_PAD, right: STORY_PAD, top: 530, height: 445,
       alignItems: "flex-end", justifyContent: "space-between"
     } }, ...meters.map((value, index) => {
       const isPeak = value > 0 && index === peakIndex;
       const barKm = Math.round(value / 1000);
       return h("div", { style: {
-        flexDirection: "column", alignItems: "center", width: 64, gap: 14,
-        fontFamily: TEXT_FONT, fontWeight: 700, fontSize: 25, color: isPeak ? "#ffffff" : "#b8c4d8"
+        flexDirection: "column", alignItems: "center", width: 68, gap: 14,
+        fontFamily: TEXT_FONT, fontWeight: 700, fontSize: 28, color: isPeak ? "#ffffff" : "#c0cbe0"
       } },
-        isPeak ? h("span", { style: { fontSize: 23, color: "#ff8c7a", textShadow: STORY_TEXT_SHADOW } }, String(barKm)) : null,
+        isPeak ? h("span", { style: { fontSize: 30, color: "#ff907c", textShadow: STORY_TEXT_SHADOW } }, String(barKm)) : null,
         value > 0 ? h("div", { style: {
-          height: Math.max(8, Math.round(315 * value / peak)), width: 48, borderRadius: 12,
+          height: Math.max(8, Math.round(300 * value / peak)), width: 48, borderRadius: 12,
           backgroundImage: isPeak
             ? "linear-gradient(180deg, #ff8670 0%, #e5463a 100%)"
             : "linear-gradient(180deg, rgba(255,226,184,0.72) 0%, rgba(168,186,220,0.28) 100%)"
@@ -1025,11 +1043,11 @@ export function renderYearStoryCard(input: YearStoryInput) {
 
 function formatStoryPeriodDistance(meters: number) {
   const km = Math.max(0, meters) / 1000;
-  const formatted = km >= 1000
-    ? new Intl.NumberFormat("ru-RU", { useGrouping: true, maximumFractionDigits: 0 }).format(Math.round(km))
-    : new Intl.NumberFormat("ru-RU", { useGrouping: true, minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(km);
-  // Обычный пробел для satori-метрик: U+00A0 в некоторых шрифтах шире или ведёт себя иначе
-  return formatted.replace(/\u00a0/g, " ");
+  if (km >= 1000) {
+    return String(Math.round(km)).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+  }
+  const [whole, frac] = km.toFixed(1).split(".");
+  return `${whole!.replace(/\B(?=(\d{3})+(?!\d))/g, " ")},${frac}`;
 }
 
 function renderPeriodStory(
@@ -1040,7 +1058,7 @@ function renderPeriodStory(
   const hours = Math.floor(input.movingTimeSeconds / 3600);
   const minutes = Math.floor(input.movingTimeSeconds / 60) % 60;
   const durationStat = hours > 0
-    ? storyStat(String(hours), minutes > 0 ? `ч ${minutes} м` : "ч", "время")
+    ? storyHoursMinutesStat(hours, minutes, "время")
     : storyStat(formatClock(input.movingTimeSeconds), null, "время");
   const plural = new Intl.PluralRules("ru-RU").select(input.workoutCount);
   const countLabel = plural === "one" ? "пробежка" : plural === "few" ? "пробежки" : "пробежек";
@@ -1060,7 +1078,7 @@ async function renderStoryLayout(
 ) {
   const compactLen = distance.replace(/\s+/g, "").length;
   const distanceSize = compactLen >= 6 ? Math.floor(920 / compactLen) : compactLen >= 5 ? 196 : compactLen === 4 ? 216 : 252;
-  const titleSize = input.title.length > 30 ? 31 : 35;
+  const titleSize = input.title.length > 30 ? 32 : 36;
   const isYearHeading = /^Итоги\s+\d{4}$/i.test(input.dateLabel);
 
   const distanceParts = distance.split(" ");
@@ -1073,8 +1091,8 @@ async function renderStoryLayout(
     // Мягкий тёмный ореол без рамки за правой надписью шапки — чтобы «Итоги 2026» / дата читались поверх салюта и огней
     h("div", {
       style: {
-        position: "absolute", right: 20, top: STORY_HEADER_TOP - 28, width: 480, height: 190,
-        backgroundImage: "radial-gradient(ellipse at 65% 50%, rgba(4,6,14,0.78) 0%, rgba(4,6,14,0.45) 48%, rgba(4,6,14,0) 78%)"
+        position: "absolute", right: 0, top: STORY_HEADER_TOP - 46, width: 560, height: 230,
+        backgroundImage: "radial-gradient(ellipse at 62% 50%, rgba(4,6,14,0.88) 0%, rgba(4,6,14,0.62) 48%, rgba(4,6,14,0) 78%)"
       }
     }),
     // шапка ниже зоны интерфейса сторис: бренд крупно, справа дата / «Итоги 2026» без рамки с мягкой тенью
@@ -1088,10 +1106,10 @@ async function renderStoryLayout(
           style: {
             fontFamily: isYearHeading ? DISPLAY_FONT : TEXT_FONT,
             fontWeight: isYearHeading ? 800 : 700,
-            fontSize: isYearHeading ? 42 : 40,
+            fontSize: isYearHeading ? 48 : 42,
             letterSpacing: isYearHeading ? -1 : 0,
             color: isYearHeading ? "#fff7eb" : "#ffffff",
-            textShadow: "0 4px 22px rgba(0,0,0,0.95), 0 2px 8px rgba(0,0,0,0.98)"
+            textShadow: "0 4px 24px rgba(0,0,0,0.98), 0 2px 10px rgba(0,0,0,1)"
           }
         },
         input.dateLabel
