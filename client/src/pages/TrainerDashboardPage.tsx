@@ -78,6 +78,26 @@ function Chevron() {
   );
 }
 
+function RefreshIcon({ spinning }: { spinning: boolean }) {
+  return (
+    <svg
+      className={spinning ? "is-spinning" : undefined}
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+      <path d="M21 3v6h-6" />
+    </svg>
+  );
+}
+
 function daysSince(iso: string | null) {
   if (!iso) return null;
   return Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000);
@@ -302,12 +322,13 @@ export function TrainerDashboardPage() {
                       {athlete.sync_connected ? (
                         <button
                           type="button"
-                          className="ds-btn ds-btn-3 ds-btn-sm"
+                          className="ds-icon-btn group-sync-icon"
                           disabled={syncingAthleteId !== null}
-                          title="Проверить новые пробежки с часов"
+                          aria-label={`Обновить данные с часов (${firstName})`}
+                          title="Обновить с часов"
                           onClick={() => void handleSyncAthlete(athlete.id, firstName)}
                         >
-                          {busy ? "Синк…" : "С часов"}
+                          <RefreshIcon spinning={busy} />
                         </button>
                       ) : (
                         <Link to={`/trainer/athletes/${athlete.id}`} aria-label={`Открыть ${athlete.full_name}`}>
