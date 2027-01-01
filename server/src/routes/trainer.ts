@@ -17,9 +17,11 @@ import { pool } from "../lib/db.js";
 import { getWorkoutFeeling } from "../lib/workout-feeling.js";
 import { getGroupHeatmap, type HeatmapLevel } from "../lib/group-heatmap.js";
 import { getAthleteCycles, getAthleteState, type CycleLevel } from "../lib/athlete-cycles.js";
+import { getFitnessSummaries } from "../lib/fitness.js";
+import { forceIntervalsAccountRefresh, syncIntervalsLatestActivities } from "../lib/intervals.js";
 import { getThreshold } from "../lib/pace-zones.js";
-import { getReviewQueue } from "../lib/review-queue.js";
-import { getWeeklyVolume, REVIEW_DONE_SQL } from "../lib/weekly-volume.js";
+import { getOlderUnreviewedWorkouts, getReviewQueue, type ReviewRow } from "../lib/review-queue.js";
+import { getWeeklyVolume, HAS_COACH_FEEDBACK_SQL, REVIEW_DONE_SQL } from "../lib/weekly-volume.js";
 import { getGroupRecentResults, getGroupUpcomingStarts } from "../lib/race-results.js";
 import {
   addWorkoutComment,
@@ -242,12 +244,56 @@ export async function trainerRoutes(app: FastifyInstance) {
 
   app.get("/api/trainer/review-queue", { preHandler: requireAuth }, async (request) => {
     requireRole(request, ["trainer"]);
-    const queue = await getReviewQueue(request.user.id);
+    const [queue, olderQueue] = await Promise.all([
+      getReviewQueue(request.user.id),
+      getOlderUnreviewedWorkouts(request.user.id)
+    ]);
+    const athleteIds = Array.from(new Set([...queue, ...olderQueue].map((row) => Number(row.athlete_id))));
+    const [fitnessMap, weekVolumes] = athleteIds.length
+      ? await Promise.all([getFitnessSummaries(athleteIds), getWeeklyVolume(athleteIds, 1)])
+      : [new Map(), { weekStarts: [], byUser: new Map<number, number[]>() }];
+
+    const formatQueueItem = (row: ReviewRow) => {
+      const athleteId = Number(row.athlete_id);
+      const fitness = fitnessMap.get(athleteId) ?? null;
+      const weekMeters = weekVolumes.byUser.get(athleteId)?.[0] ?? 0;
+      return {
+        id: Number(row.id),
+        athlete_id: athleteId,
+        athlete_name: row.athlete_name,
+        athlete_avatar_url: row.athlete_avatar_url,
+        name: row.name,
+        start_date: row.start_date,
+        distance_meters: Number(row.distance_meters),
+        has_reply: Boolean(row.reply_at),
+        feeling_effort: row.feeling_effort ?? null,
+        feeling_pain: row.feeling_pain ?? null,
+        coach_note: row.coach_note ?? null,
+        weekly_focus: row.weekly_focus ?? null,
+        week_distance_meters: Number(weekMeters),
+        freshness: fitness ? { tsb: fitness.tsb, zone: fitness.zone, ramp7: fitness.ramp7 } : null
+      };
+    };
+
+    const seenReplyIds = new Set<number>();
+    const replies = [...queue, ...olderQueue]
+      .filter((row) => {
+        if (!row.reply_at || seenReplyIds.has(Number(row.id))) return false;
+        seenReplyIds.add(Number(row.id));
+        return true;
+      })
+      .map((row) => ({
+        workoutId: Number(row.id),
+        body: row.reply_body,
+        created_at: row.reply_at,
+        previousMessage: row.previous_message
+      }));
+
     return {
-      workoutIds: queue.map((row) => row.id),
-      replies: queue.filter((row) => row.reply_at).map((row) => ({
-        workoutId: row.id, body: row.reply_body, created_at: row.reply_at, previousMessage: row.previous_message
-      }))
+      workoutIds: queue.map((row) => Number(row.id)),
+      replies,
+      items: queue.map(formatQueueItem),
+      olderItems: olderQueue.map(formatQueueItem)
     };
   });
 
@@ -278,11 +324,84 @@ export async function trainerRoutes(app: FastifyInstance) {
     requireRole(request, ["trainer"]);
     const athleteId = Number((request.params as { id: string }).id);
     if (!(await ownsAthlete(request.user.id, athleteId))) return reply.code(404).send({ message: "Спортсмен не найден" });
-    const [state, note] = await Promise.all([
+    const [state, note, roster] = await Promise.all([
       getAthleteState(athleteId),
-      pool.query(`select body, updated_at from coach_notes where athlete_id = $1 and coach_id = $2`, [athleteId, request.user.id])
+      pool.query(
+        `select body, updated_at, weekly_focus, weekly_focus_updated_at
+           from coach_notes where athlete_id = $1 and coach_id = $2`,
+        [athleteId, request.user.id]
+      ),
+      pool.query(
+        `select id, full_name, avatar_url
+           from users
+          where coach_id = $1 and role = 'athlete'
+          order by full_name asc, id asc`,
+        [request.user.id]
+      )
     ]);
-    return { ...state, note: note.rows[0]?.body ?? "", note_updated_at: note.rows[0]?.updated_at ?? null };
+    return {
+      ...state,
+      note: note.rows[0]?.body ?? "",
+      note_updated_at: note.rows[0]?.updated_at ?? null,
+      weekly_focus: note.rows[0]?.weekly_focus ?? "",
+      weekly_focus_updated_at: note.rows[0]?.weekly_focus_updated_at ?? null,
+      roster: roster.rows.map((row) => ({
+        id: Number(row.id),
+        full_name: String(row.full_name),
+        avatar_url: (row.avatar_url as string | null) ?? null
+      }))
+    };
+  });
+
+  app.put("/api/trainer/athletes/:id/weekly-focus", { preHandler: requireAuth }, async (request, reply) => {
+    requireRole(request, ["trainer"]);
+    const athleteId = Number((request.params as { id: string }).id);
+    if (!(await ownsAthlete(request.user.id, athleteId))) return reply.code(404).send({ message: "Спортсмен не найден" });
+    const body = z.object({ body: z.string().max(2000) }).parse(request.body).body.trim();
+    const { rows } = await pool.query(
+      `insert into coach_notes (athlete_id, coach_id, weekly_focus, weekly_focus_updated_at)
+       values ($1, $2, $3, case when $3 = '' then null else now() end)
+       on conflict (athlete_id, coach_id) do update
+         set weekly_focus = excluded.weekly_focus,
+             weekly_focus_updated_at = case when excluded.weekly_focus = '' then null else now() end
+       returning weekly_focus, weekly_focus_updated_at`,
+      [athleteId, request.user.id, body]
+    );
+    return {
+      ok: true,
+      weekly_focus: rows[0]?.weekly_focus ?? body,
+      weekly_focus_updated_at: rows[0]?.weekly_focus_updated_at ?? null
+    };
+  });
+
+  app.post("/api/trainer/athletes/:id/sync", { preHandler: requireAuth }, async (request, reply) => {
+    requireRole(request, ["trainer"]);
+    const athleteId = Number((request.params as { id: string }).id);
+    if (!(await ownsAthlete(request.user.id, athleteId))) return reply.code(404).send({ message: "Спортсмен не найден" });
+    const conn = await pool.query(
+      `select icu_email is not null and icu_password is not null as has_credentials
+         from intervals_connections where user_id = $1`,
+      [athleteId]
+    );
+    if (!conn.rows[0]) {
+      return reply.code(400).send({ message: "Часы спортсмена ещё не подключены к Intervals.icu" });
+    }
+    if (conn.rows[0].has_credentials) {
+      try {
+        await forceIntervalsAccountRefresh(athleteId);
+      } catch {
+        // Если подталкивание COROS не сработало, всё равно пробуем глубокий синк из Intervals.icu
+      }
+    }
+    try {
+      const result = await syncIntervalsLatestActivities(athleteId, { forceDeep: true });
+      return { ok: true, ...result };
+    } catch (error) {
+      request.log.warn({ err: error, athleteId }, "trainer manual athlete sync failed");
+      return reply.code(502).send({
+        message: error instanceof Error ? error.message : "Не удалось обновить данные с часов"
+      });
+    }
   });
 
   // Пульс по тесту: макс. и/или пороговый; оба null — вернуть к intervals.icu / оценке по истории
@@ -340,12 +459,25 @@ export async function trainerRoutes(app: FastifyInstance) {
   app.get("/api/trainer/dashboard", { preHandler: requireAuth }, async (request) => {
     requireRole(request, ["trainer"]);
 
-    const [athletesResult, workoutsResult, summaryResult, connectedResult, leadersResult, reviewQueue] = await Promise.all([
+    const [
+      athletesResult,
+      workoutsResult,
+      summaryResult,
+      connectedResult,
+      leadersResult,
+      reviewQueue,
+      olderReviewQueue,
+      feelings7dResult
+    ] = await Promise.all([
       pool.query(
         `
           select u.id, u.full_name, u.username, u.avatar_url,
-                 (select max(start_date) from workouts w where w.user_id = u.id) as last_workout_at
+                 (select max(start_date) from workouts w where w.user_id = u.id) as last_workout_at,
+                 ic.user_id is not null as sync_connected,
+                 ic.last_synced_at,
+                 nullif(btrim(ic.last_sync_error), '') as last_sync_error
           from users u
+          left join intervals_connections ic on ic.user_id = u.id
           where u.role = 'athlete' and u.coach_id = $1
           order by u.full_name asc
         `,
@@ -431,26 +563,122 @@ export async function trainerRoutes(app: FastifyInstance) {
         `,
         [request.user.id]
       ),
-      getReviewQueue(request.user.id)
+      getReviewQueue(request.user.id),
+      getOlderUnreviewedWorkouts(request.user.id),
+      pool.query(
+        `
+          select distinct on (u.id)
+                 u.id as athlete_id,
+                 u.full_name as athlete_name,
+                 u.avatar_url as athlete_avatar_url,
+                 w.id as workout_id,
+                 w.name as workout_name,
+                 w.start_date,
+                 f.pain,
+                 f.effort
+            from workout_feelings f
+            join workouts w on w.id = f.workout_id
+            join users u on u.id = w.user_id
+           where u.role = 'athlete' and u.coach_id = $1
+             and w.start_date >= now() - interval '7 days'
+             and (f.pain = 'light' or f.effort = 'hard')
+           order by u.id, (f.pain = 'light') desc, w.start_date desc, w.id desc
+        `,
+        [request.user.id]
+      )
     ]);
 
-    const [volume, upcomingStarts] = await Promise.all([
-      getWeeklyVolume(athletesResult.rows.map((row) => Number(row.id))),
-      getGroupUpcomingStarts(request.user.id)
+    const athleteIds = athletesResult.rows.map((row) => Number(row.id));
+    const [volume, upcomingStarts, fitnessMap] = await Promise.all([
+      getWeeklyVolume(athleteIds),
+      getGroupUpcomingStarts(request.user.id),
+      athleteIds.length ? getFitnessSummaries(athleteIds) : Promise.resolve(new Map())
     ]);
+
+    type AttentionItem = {
+      key: string;
+      kind: "pain" | "hard" | "overload" | "sync";
+      athlete_id: number;
+      athlete_name: string;
+      athlete_avatar_url: string | null;
+      workout_id: number | null;
+      subtitle: string;
+      badge: string;
+      tone: "danger" | "warn";
+      can_sync: boolean;
+    };
+    const attention: AttentionItem[] = [];
+    for (const row of feelings7dResult.rows) {
+      const isPain = row.pain === "light";
+      attention.push({
+        key: `feel-${row.athlete_id}-${row.workout_id}`,
+        kind: isPain ? "pain" : "hard",
+        athlete_id: Number(row.athlete_id),
+        athlete_name: String(row.athlete_name),
+        athlete_avatar_url: (row.athlete_avatar_url as string | null) ?? null,
+        workout_id: Number(row.workout_id),
+        subtitle: `${row.workout_name} · ${isPain ? "отмечена боль" : "отмечено «тяжело»"}`,
+        badge: isPain ? "Боль" : "Тяжело",
+        tone: isPain ? "danger" : "warn",
+        can_sync: false
+      });
+    }
+    for (const athlete of athletesResult.rows) {
+      const athleteId = Number(athlete.id);
+      const fit = fitnessMap.get(athleteId);
+      if (fit && (fit.zone === "overload" || fit.tsb <= -15 || fit.ramp7 > 6)) {
+        const parts: string[] = [];
+        if (fit.tsb <= -15 || fit.zone === "overload") parts.push(`свежесть ${fit.tsb > 0 ? `+${fit.tsb}` : fit.tsb}`);
+        if (fit.ramp7 > 6) parts.push(`рост формы +${fit.ramp7} за нед.`);
+        attention.push({
+          key: `fit-${athleteId}`,
+          kind: "overload",
+          athlete_id: athleteId,
+          athlete_name: String(athlete.full_name),
+          athlete_avatar_url: (athlete.avatar_url as string | null) ?? null,
+          workout_id: null,
+          subtitle: parts.join(" · "),
+          badge: fit.zone === "overload" ? "Перегруз" : "Нагрузка",
+          tone: fit.zone === "overload" ? "danger" : "warn",
+          can_sync: false
+        });
+      }
+      const syncStale =
+        Boolean(athlete.sync_connected) &&
+        (!athlete.last_synced_at || Date.now() - new Date(athlete.last_synced_at).getTime() > 24 * 3600 * 1000);
+      if (athlete.last_sync_error || syncStale) {
+        attention.push({
+          key: `sync-${athleteId}`,
+          kind: "sync",
+          athlete_id: athleteId,
+          athlete_name: String(athlete.full_name),
+          athlete_avatar_url: (athlete.avatar_url as string | null) ?? null,
+          workout_id: null,
+          subtitle: athlete.last_sync_error ? "Сбой синхронизации часов" : "Часы не обновлялись больше суток",
+          badge: "Часы",
+          tone: "warn",
+          can_sync: Boolean(athlete.sync_connected)
+        });
+      }
+    }
 
     const summary = summaryResult.rows[0];
 
     return {
       athletes: athletesResult.rows,
+      attention,
       recentWorkouts: workoutsResult.rows,
       connectedAthletesCount: Number(connectedResult.rows[0]?.connected_count ?? 0),
       feedback: {
         pendingCount: reviewQueue.length,
+        olderPendingCount: olderReviewQueue.length,
         oldestPendingAt: reviewQueue.reduce<Date | null>(
           (oldest, row) => !oldest || row.start_date < oldest ? row.start_date : oldest, null
         ),
-        preview: reviewQueue.slice(0, 3).map(({ reply_body, reply_at, ...workout }) => workout)
+        preview: reviewQueue.slice(0, 3).map(({ reply_body, reply_at, ...workout }) => ({
+          ...workout,
+          has_reply: Boolean(reply_at)
+        }))
       },
       upcomingStarts,
       groupWeeks: {
@@ -536,6 +764,7 @@ export async function trainerRoutes(app: FastifyInstance) {
           u.avatar_url,
           ic.connected_at as connected_at,
           ic.last_synced_at as last_synced_at,
+          nullif(btrim(ic.last_sync_error), '') as last_sync_error,
           case when ic.user_id is not null then 'intervals' end as provider
         from users u
         left join intervals_connections ic on ic.user_id = u.id
@@ -547,6 +776,29 @@ export async function trainerRoutes(app: FastifyInstance) {
     if (!athleteResult.rows[0]) {
       return reply.code(404).send({ message: "Спортсмен не найден" });
     }
+
+    const workoutRowExtrasSql = `
+      ${REVIEW_DONE_SQL} as has_feedback,
+      ${HAS_COACH_FEEDBACK_SQL} as has_coach_comment,
+      f.effort as feeling_effort,
+      f.pain as feeling_pain,
+      exists (
+        select 1
+          from (
+            select c.author_id, c.created_at
+              from workout_comments c
+             where c.workout_id = w.id and c.is_private
+             order by c.created_at desc, c.id desc
+             limit 1
+          ) lc
+         where lc.author_id = w.user_id
+           and not exists (
+             select 1 from review_skips rs
+              where rs.workout_id = w.id and rs.coach_id = u.coach_id and rs.skipped_at >= lc.created_at
+           )
+      ) as has_unread_reply,
+      exists (select 1 from race_results r where r.workout_id = w.id and r.status = 'finished') as is_race
+    `;
 
     const [workoutsResult, statsResult] = await Promise.all([
       hasCursor
@@ -561,9 +813,12 @@ export async function trainerRoutes(app: FastifyInstance) {
                 coalesce(wc.corrected_moving_time_seconds, w.moving_time_seconds) as moving_time_seconds,
                 coalesce(wc.corrected_elevation_gain, w.elevation_gain) as elevation_gain,
                 coalesce(wc.corrected_average_speed, w.average_speed) as average_speed,
-                ${averageHeartrateSql} as average_heartrate
+                ${averageHeartrateSql} as average_heartrate,
+                ${workoutRowExtrasSql}
               from workouts w
+              join users u on u.id = w.user_id
               left join workout_corrections wc on wc.workout_id = w.id
+              left join workout_feelings f on f.workout_id = w.id
               where w.user_id = $1
                 and (
                   w.start_date < $2::timestamptz
@@ -585,9 +840,12 @@ export async function trainerRoutes(app: FastifyInstance) {
                 coalesce(wc.corrected_moving_time_seconds, w.moving_time_seconds) as moving_time_seconds,
                 coalesce(wc.corrected_elevation_gain, w.elevation_gain) as elevation_gain,
                 coalesce(wc.corrected_average_speed, w.average_speed) as average_speed,
-                ${averageHeartrateSql} as average_heartrate
+                ${averageHeartrateSql} as average_heartrate,
+                ${workoutRowExtrasSql}
               from workouts w
+              join users u on u.id = w.user_id
               left join workout_corrections wc on wc.workout_id = w.id
+              left join workout_feelings f on f.workout_id = w.id
               where w.user_id = $1
               order by w.start_date desc, w.id desc
               limit $2
@@ -663,7 +921,7 @@ export async function trainerRoutes(app: FastifyInstance) {
 
     const workoutResult = await pool.query(
       `
-        select w.*, u.full_name as athlete_name, u.id as athlete_id
+        select w.*, u.full_name as athlete_name, u.id as athlete_id, u.avatar_url as athlete_avatar_url
         from workouts w
         join users u on u.id = w.user_id
         where w.id = $1 and u.coach_id = $2

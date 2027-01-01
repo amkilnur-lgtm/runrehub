@@ -972,7 +972,7 @@ export async function syncDueIntervalsAthletes(logger?: FastifyBaseLogger) {
         details: { userId, result }
       });
     } catch (error) {
-      logger?.error({ error, userId }, "intervals cron sync failed");
+      logger?.error({ err: error, userId }, "intervals cron sync failed");
       addStravaEvent({
         source: "cron",
         level: "error",

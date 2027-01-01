@@ -1205,4 +1205,109 @@ await runTest("year history reconciliation classifies matched, excluded, conflic
   assert.equal(summary.conflicts[0]!.conflictWith?.workoutId, 12);
 });
 
+await runTest("olderReviewStartDate respects Yekaterinburg midnight and 10-day window", async () => {
+  const { olderReviewStartDate, reviewStartDate } = await import("./lib/review-queue.js");
+  // 2026-12-13 18:59:59 UTC = 23:59:59 13 дек в Екатеринбурге -> 3 дня: с 11 дек, 10 дней: с 04 дек
+  const beforeMidnight = new Date("2026-12-13T18:59:59.999Z");
+  assert.equal(reviewStartDate(beforeMidnight), "2026-12-11");
+  assert.equal(olderReviewStartDate(beforeMidnight, 10), "2026-12-04");
+
+  // 2026-12-13 19:00:00 UTC = 00:00:00 14 дек в Екатеринбурге -> 3 дня: с 12 дек, 10 дней: с 05 дек
+  const afterMidnight = new Date("2026-12-13T19:00:00.000Z");
+  assert.equal(reviewStartDate(afterMidnight), "2026-12-12");
+  assert.equal(olderReviewStartDate(afterMidnight, 10), "2026-12-05");
+});
+
+await runTest("trainer routes: weekly-focus, watch sync guard and enriched review-queue", async () => {
+  const app = Fastify();
+  await app.register(jwt, { secret: "test-secret" });
+  const { trainerRoutes } = await import("./routes/trainer.js");
+  await app.register(trainerRoutes);
+  const token = app.jwt.sign({
+    id: 5, username: "coach", fullName: "Тренер", avatarUrl: null, role: "trainer", coachId: null
+  });
+  const headers = { authorization: `Bearer ${token}` };
+
+  const queryMock = mock.method(dbModule.pool, "query", async (sql: string, values?: unknown[]) => {
+    if (sql.includes("from users") && sql.includes("where id = $1") && !sql.includes("and coach_id = $2")) {
+      return { rows: [{ id: 5, username: "coach", full_name: "Тренер", avatar_url: null, role: "trainer", coach_id: null }] };
+    }
+    if (sql.includes("select 1 from users where id = $1 and coach_id = $2")) {
+      return { rows: Number(values?.[0]) === 21 ? [{ "?column?": 1 }] : [] };
+    }
+    if (sql.includes("insert into coach_notes") && sql.includes("weekly_focus")) {
+      return { rows: [{ weekly_focus: values?.[2], weekly_focus_updated_at: "2027-01-01T10:00:00.000Z" }] };
+    }
+    if (sql.includes("from intervals_connections where user_id = $1")) {
+      return { rows: [] };
+    }
+    if (sql.includes("from workouts w") && sql.includes("weekly_focus")) {
+      // Основная очередь (3 параметров) vs старше 3 дней (4 параметра с limit)
+      if ((values?.length ?? 0) === 4) {
+        return {
+          rows: [{
+            id: 77, athlete_id: 21, name: "Пятничный кросс", start_date: new Date("2026-12-26T08:00:00Z"),
+            distance_meters: 10000, athlete_name: "Тайга Бегун", athlete_avatar_url: null,
+            reply_body: null, reply_at: null, previous_message: null,
+            feeling_effort: "normal", feeling_pain: "none",
+            coach_note: "Беречь голеностоп", weekly_focus: "35 км спокойно"
+          }]
+        };
+      }
+      return {
+        rows: [{
+          id: 88, athlete_id: 21, name: "Интервалы", start_date: new Date("2026-12-31T08:00:00Z"),
+          distance_meters: 12000, athlete_name: "Тайга Бегун", athlete_avatar_url: "/av.png",
+          reply_body: "Колено норм", reply_at: new Date("2026-12-31T09:00:00Z"), previous_message: "Как нога?",
+          feeling_effort: "hard", feeling_pain: "light",
+          coach_note: "Беречь голеностоп", weekly_focus: "35 км спокойно"
+        }]
+      };
+    }
+    if (sql.includes("sum(wa.training_load)")) {
+      return { rows: [{ user_id: 21, day: "2026-12-31", load: 0 }] };
+    }
+    if (sql.includes("from unnest($1::int[]) as u(id)")) {
+      return { rows: [{ user_id: 21, week_start: new Date("2026-12-28T00:00:00Z"), distance_meters: 24500 }] };
+    }
+    return { rows: [] };
+  });
+
+  try {
+    // Чужой спортсмен -> 404
+    const forbiddenFocus = await app.inject({
+      method: "PUT", url: "/api/trainer/athletes/99/weekly-focus", headers, payload: { body: "План" }
+    });
+    assert.equal(forbiddenFocus.statusCode, 404);
+
+    // Свой спортсмен -> сохранение с trim
+    const okFocus = await app.inject({
+      method: "PUT", url: "/api/trainer/athletes/21/weekly-focus", headers, payload: { body: "  35 км спокойно  " }
+    });
+    assert.equal(okFocus.statusCode, 200);
+    assert.equal(okFocus.json().weekly_focus, "35 км спокойно");
+
+    // Синк: чужой -> 404, свой без подключённых часов -> 400
+    assert.equal((await app.inject({ method: "POST", url: "/api/trainer/athletes/99/sync", headers })).statusCode, 404);
+    assert.equal((await app.inject({ method: "POST", url: "/api/trainer/athletes/21/sync", headers })).statusCode, 400);
+
+    // Очередь разбора с контекстом и списком 4–10 дней
+    const queueRes = await app.inject({ method: "GET", url: "/api/trainer/review-queue", headers });
+    assert.equal(queueRes.statusCode, 200);
+    const payload = queueRes.json();
+    assert.deepEqual(payload.workoutIds, [88]);
+    assert.equal(payload.replies.length, 1);
+    assert.equal(payload.items[0].id, 88);
+    assert.equal(payload.items[0].weekly_focus, "35 км спокойно");
+    assert.equal(payload.items[0].coach_note, "Беречь голеностоп");
+    assert.equal(payload.items[0].week_distance_meters, 24500);
+    assert.equal(payload.items[0].feeling_pain, "light");
+    assert.equal(payload.olderItems.length, 1);
+    assert.equal(payload.olderItems[0].id, 77);
+  } finally {
+    await app.close();
+    queryMock.mock.restore();
+  }
+});
+
 console.log("All server tests passed.");

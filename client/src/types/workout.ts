@@ -33,6 +33,7 @@ export type WorkoutData = {
     coach_comment?: string | null;
     athlete_name?: string;
     athlete_id?: number;
+    athlete_avatar_url?: string | null;
     is_owner?: boolean;
     gps_fix?: {
       is_corrected: boolean;

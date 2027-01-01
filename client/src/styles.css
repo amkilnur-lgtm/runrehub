@@ -5030,3 +5030,94 @@ button.back-link::before { content: "‹ "; }
 }
 .admin-report .inset-card { padding: 14px; overflow-wrap: anywhere; }
 .admin-report p { margin-block: 8px; }
+
+/* =====================================================================
+   Кабинет тренера: триаж «Группы», контекст и быстрый «Разбор»,
+   переключатель и 3 вкладки карточки спортсмена, инлайн-правки кругов.
+   ===================================================================== */
+.group-count-warn { color: var(--warn-ink); }
+.group-attn-row { justify-content: space-between; gap: 10px; }
+.group-attn-main { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; color: inherit; text-decoration: none; }
+.group-older-link { display: inline-flex; align-items: center; min-height: 44px; margin-top: 6px; padding: 0 4px; font-size: 13.5px; font-weight: 700; color: var(--accent); text-decoration: none; }
+.group-older-link:hover { color: var(--accent-hover); }
+
+/* Навигация и выпадающий список очереди в «Разборе» */
+.review-nav { position: relative; display: flex; align-items: center; gap: 4px; min-width: 0; }
+.review-step-btn { width: 40px; height: 44px; border: 0; border-radius: 10px; background: var(--surface); color: var(--ink); font: inherit; font-size: 20px; font-weight: 800; line-height: 1; display: grid; place-items: center; cursor: pointer; }
+.review-step-btn:hover:not(:disabled) { background: var(--surface-2); }
+.review-step-btn:disabled { opacity: 0.4; cursor: default; }
+.review-picker-btn { height: 44px; padding: 0 12px; border: 0; border-radius: 10px; background: var(--surface); color: var(--ink); font: inherit; font-size: 14px; font-weight: 700; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.review-picker-btn:hover { background: var(--surface-2); }
+.review-picker-popover { position: absolute; top: calc(100% + 6px); left: 0; z-index: 40; width: min(340px, calc(100vw - 32px)); max-height: 320px; overflow-y: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow-2); padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+.review-picker-item { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 10px; border: 0; border-radius: 10px; background: none; color: var(--ink); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+.review-picker-item:hover { background: var(--surface-2); }
+.review-picker-item.is-active { background: var(--accent-soft); color: var(--accent-soft-ink); }
+.review-picker-num { width: 22px; flex: none; font-size: 12.5px; font-weight: 800; color: var(--ink-muted); font-variant-numeric: tabular-nums; text-align: center; }
+.review-picker-item.is-active .review-picker-num { color: var(--accent-soft-ink); }
+.review-picker-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.review-prog i.is-current { background: var(--accent); opacity: 0.55; }
+.review-prog i.is-done { background: var(--accent); opacity: 1; }
+
+.review-athlete-link { color: inherit; text-decoration: none; border-bottom: 1.5px solid var(--border-strong); }
+.review-athlete-link:hover { color: var(--accent); border-bottom-color: var(--accent); }
+
+/* Плашка контекста спортсмена в «Разборе» */
+.review-ctx { display: flex; flex-direction: column; gap: 8px; }
+.review-ctx-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.review-ctx-cardlink { margin-left: auto; font-size: 13.5px; font-weight: 700; color: var(--accent); text-decoration: none; white-space: nowrap; }
+.review-ctx-line { margin: 0; font-size: 14px; line-height: 1.4; color: var(--ink); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.review-ctx-line.is-muted { color: var(--ink-2); }
+
+/* Быстрые шаблоны и пара кнопок в «Разборе» */
+.review-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.review-chip { min-height: 38px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--ink-2); font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; text-align: left; }
+.review-chip:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent-soft-ink); border-color: transparent; }
+.review-chip:disabled { opacity: 0.5; cursor: default; }
+
+.review-bar-inner { max-width: 720px; margin: 0 auto; display: flex; gap: 10px; align-items: center; width: 100%; }
+.review-bar .review-ack-btn { flex: 0 0 auto; height: 50px; padding: 0 16px; white-space: nowrap; }
+.review-bar .review-send-btn { flex: 1 1 auto; height: 50px; min-width: 0; }
+.review-older-toggle { padding-bottom: 16px; }
+
+@media (max-width: 1049px) {
+  .review-analysis > .review-ctx { order: -2; }
+}
+
+/* Переключатель учеников, заметки и вкладки карточки спортсмена */
+.athlete-topbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.athlete-switcher { display: inline-flex; align-items: center; gap: 4px; background: var(--surface); border-radius: 12px; padding: 2px; }
+.athlete-switcher-step { width: 40px; height: 40px; border: 0; border-radius: 10px; background: none; color: var(--ink); font: inherit; font-size: 19px; font-weight: 800; display: grid; place-items: center; cursor: pointer; text-decoration: none; }
+.athlete-switcher-step:hover { background: var(--surface-2); }
+.athlete-switcher-step.is-disabled { opacity: 0.35; pointer-events: none; }
+.athlete-switcher select { height: 40px; max-width: 210px; border: 0; border-radius: 10px; background: transparent; color: var(--ink); font: inherit; font-size: 14.5px; font-weight: 800; padding: 0 24px 0 8px; cursor: pointer; }
+.athlete-sync-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-top: 4px; font-size: 13px; color: var(--ink-muted); font-weight: 600; }
+.athlete-brief-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 680px) {
+  .athlete-brief-grid { grid-template-columns: minmax(0, 1fr); }
+}
+.coach-brief-card { display: flex; flex-direction: column; gap: 8px; justify-content: space-between; }
+.coach-brief-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.coach-brief-head b { font-size: 15px; font-weight: 800; }
+.coach-brief-head span { font-size: 12px; font-weight: 700; color: var(--ink-muted); white-space: nowrap; }
+.coach-brief-body { margin: 0; font-size: 14.5px; line-height: 1.45; color: var(--ink); white-space: pre-line; }
+.coach-brief-empty { margin: 0; font-size: 14px; line-height: 1.4; color: var(--ink-muted); }
+
+/* Карточка «Задание от тренера» на главной спортсмена */
+.home-focus { display: flex; flex-direction: column; gap: 8px; border-left: 4px solid var(--accent); }
+.home-focus-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.home-focus-head b { font-size: 15px; font-weight: 800; color: var(--ink); }
+.home-focus-head span { font-size: 12.5px; font-weight: 700; color: var(--ink-muted); }
+.home-focus-body { margin: 0; font-size: 15.5px; line-height: 1.45; color: var(--ink); white-space: pre-line; }
+
+/* Встроенная панель правки тренировки над кругами */
+.workout-fix-panel { display: flex; flex-direction: column; gap: 12px; margin-bottom: 14px; padding: 14px; border-radius: 14px; background: var(--surface-2); }
+.workout-fix-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.workout-fix-head b { font-size: 15px; font-weight: 800; }
+.workout-fix-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; }
+.workout-fix-fields label { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; font-weight: 700; color: var(--ink-muted); }
+.workout-fix-fields input { height: 44px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--surface); color: var(--ink); font: inherit; font-size: 16px; font-weight: 700; padding: 0 12px; font-variant-numeric: tabular-nums; width: 100%; box-sizing: border-box; }
+.workout-fix-fields input:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: transparent; }
+.workout-fix-preview { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--surface); font-size: 13px; font-variant-numeric: tabular-nums; }
+.workout-fix-preview span { display: block; font-size: 11.5px; font-weight: 700; color: var(--ink-muted); }
+.workout-fix-preview b { display: block; font-size: 14px; font-weight: 800; color: var(--ink); margin-top: 2px; }
+.workout-fix-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

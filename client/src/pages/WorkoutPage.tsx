@@ -183,6 +183,41 @@ function WorkoutDetails({ workout }: { workout: WorkoutData["workout"] }) {
   );
 }
 
+type EditTool = "gps" | "distance" | "time" | "trim" | "rename" | null;
+type FixSummaryNumbers = {
+  distance_meters: number;
+  moving_time_seconds: number;
+  average_speed: number | null;
+  elevation_gain: number;
+};
+type FixPreviewState = {
+  before: FixSummaryNumbers;
+  after: FixSummaryNumbers;
+  note?: string;
+} | null;
+
+function parseDurationInput(value: string) {
+  const parts = value.trim().split(":").map((part) => part.trim()).filter(Boolean);
+  if (!parts.length || parts.some((part) => !/^\d+$/.test(part))) {
+    return null;
+  }
+  if (parts.length === 1) {
+    const minutes = Number(parts[0]);
+    return Number.isFinite(minutes) && minutes > 0 ? minutes * 60 : null;
+  }
+  if (parts.length === 2) {
+    const [minutes, seconds] = parts.map(Number);
+    if (seconds >= 60) return null;
+    return minutes * 60 + seconds;
+  }
+  if (parts.length === 3) {
+    const [hours, minutes, seconds] = parts.map(Number);
+    if (minutes >= 60 || seconds >= 60) return null;
+    return hours * 3600 + minutes * 60 + seconds;
+  }
+  return null;
+}
+
 export function WorkoutPage({ mode }: { mode: "trainer" | "athlete" }) {
   const params = useParams();
   const [searchParams] = useSearchParams();
@@ -201,11 +236,18 @@ export function WorkoutPage({ mode }: { mode: "trainer" | "athlete" }) {
   const [coachComment, setCoachComment] = useState("");
   const [isSavingComment, setIsSavingComment] = useState(false);
   const [commentStatus, setCommentStatus] = useState<string | null>(null);
-  const [isFixingGps, setIsFixingGps] = useState(false);
-  const [isUpdatingDistance, setIsUpdatingDistance] = useState(false);
-  const [isUpdatingTime, setIsUpdatingTime] = useState(false);
-  const [isTrimming, setIsTrimming] = useState(false);
+  const [isApplyingFix, setIsApplyingFix] = useState(false);
+  const [activeTool, setActiveTool] = useState<EditTool>(null);
+  const [renameInput, setRenameInput] = useState("");
+  const [distanceInput, setDistanceInput] = useState("");
+  const [timeInput, setTimeInput] = useState("");
+  const [trimStartInput, setTrimStartInput] = useState("0");
+  const [trimEndInput, setTrimEndInput] = useState("");
+  const [fixPreview, setFixPreview] = useState<FixPreviewState>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const lapsSectionRef = useRef<HTMLElement | null>(null);
 
   const backHref =
     mode === "trainer" && data?.workout.athlete_id
@@ -243,6 +285,9 @@ export function WorkoutPage({ mode }: { mode: "trainer" | "athlete" }) {
   useEffect(() => {
     setCoachComment(data?.workout.coach_comment ?? "");
     setCommentStatus(null);
+    setActiveTool(null);
+    setFixPreview(null);
+    setPreviewError(null);
   }, [data?.workout.coach_comment, data?.workout.id]);
 
   useEffect(() => {
@@ -298,37 +343,37 @@ export function WorkoutPage({ mode }: { mode: "trainer" | "athlete" }) {
     }
   }
 
-  async function handleRename() {
-    if (!data?.workout.id || isRenaming) {
-      return;
-    }
-
+  function openRenameTool() {
+    if (!data?.workout.id || isRenaming) return;
     setIsMenuOpen(false);
-    const nextName = window.prompt("Новое название пробежки", data.workout.name);
-    if (nextName === null) {
-      return;
-    }
+    setRenameInput(data.workout.name);
+    setActiveTool("rename");
+  }
 
-    const trimmedName = nextName.trim();
+  async function submitRename() {
+    if (!data?.workout.id || isRenaming) return;
+    const trimmedName = renameInput.trim();
     if (!trimmedName) {
       showToast("error", "Название не может быть пустым.");
       return;
     }
-
     if (trimmedName === data.workout.name) {
+      setActiveTool(null);
       return;
     }
-
     setIsRenaming(true);
-
     try {
       await api<{ ok: true; name: string }>(`${prefix}${data.workout.id}/name`, {
         method: "PUT",
         body: JSON.stringify({ name: trimmedName })
       });
+      forgetApiCache("/api/trainer");
+      forgetApiCache("/api/athlete");
+      setActiveTool(null);
       refresh();
     } catch (renameError) {
-      showToast("error", 
+      showToast(
+        "error",
         renameError instanceof Error ? renameError.message : "Не удалось переименовать тренировку"
       );
     } finally {
@@ -336,371 +381,220 @@ export function WorkoutPage({ mode }: { mode: "trainer" | "athlete" }) {
     }
   }
 
-  async function handleSaveComment() {
-    if (!data?.workout.id || mode !== "trainer" || isSavingComment) {
-      return;
+  function openLapsFixTool(tool: Exclude<EditTool, "rename" | null>) {
+    if (!data?.workout.id || mode !== "trainer" || isApplyingFix) return;
+    setIsMenuOpen(false);
+    setFixPreview(null);
+    setPreviewError(null);
+    if (tool === "distance") {
+      setDistanceInput((data.workout.distance_meters / 1000).toFixed(2));
+    } else if (tool === "time") {
+      setTimeInput(formatDuration(Math.round(data.workout.moving_time_seconds)));
+    } else if (tool === "trim") {
+      setTrimStartInput("0");
+      setTrimEndInput((data.workout.distance_meters / 1000).toFixed(2));
+    }
+    setActiveTool(tool);
+    window.setTimeout(() => {
+      lapsSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 40);
+  }
+
+  // Живой предпросмотр встроенной панели правки над таблицей отрезков
+  useEffect(() => {
+    const workoutId = data?.workout.id;
+    if (!workoutId || mode !== "trainer" || !activeTool || activeTool === "rename") {
+      return undefined;
     }
 
-    setIsSavingComment(true);
-    setCommentStatus(null);
-
-    try {
-      const result = await api<{ ok: true; coachComment: string | null }>(
-        `/api/trainer/workouts/${data.workout.id}/comment`,
-        {
-          method: "PUT",
-          body: JSON.stringify({ coachComment })
+    let cancelled = false;
+    const delayMs = activeTool === "gps" ? 0 : 320;
+    const timer = window.setTimeout(async () => {
+      if (activeTool === "distance") {
+        const km = Number(distanceInput.replace(",", "."));
+        if (!Number.isFinite(km) || km <= 0 || km > 500) {
+          setFixPreview(null);
+          setPreviewError("Введите дистанцию в км (например 10.25)");
+          return;
         }
-      );
-      setCoachComment(result.coachComment ?? "");
-      setCommentStatus("Сохранено");
-    } catch (saveError) {
-      setCommentStatus(
-        saveError instanceof Error ? saveError.message : "Не удалось сохранить комментарий"
-      );
-    } finally {
-      setIsSavingComment(false);
-    }
-  }
-
-  async function handlePreviewAndApplyGpsFix() {
-    if (!data?.workout.id || mode !== "trainer" || isFixingGps || isUpdatingDistance) {
-      return;
-    }
-
-    setIsFixingGps(true);
-    setIsMenuOpen(false);
-
-    try {
-      const preview = await api<{
-        ok: true;
-        preview: {
-          removedSegments: Array<{ removedDistanceMeters: number; removedTimeSeconds: number }>;
-          metadata: {
-            mode: "segment_cleanup" | "full_rebuild";
-            confidence: "medium" | "high";
-            reason: "catastrophic_gps_failure" | "profile_mismatch" | "segment_spikes";
-          };
-          before: {
-            distance_meters: number;
-            moving_time_seconds: number;
-            average_speed: number | null;
-            elevation_gain: number;
-          };
-          after: {
-            distance_meters: number;
-            moving_time_seconds: number;
-            average_speed: number | null;
-            elevation_gain: number;
-          };
-        };
-      }>(`/api/trainer/workouts/${data.workout.id}/gps-fix/preview`, {
-        method: "POST"
-      });
-
-      const { before, after, removedSegments, metadata } = preview.preview;
-      const modeLabel =
-        metadata.mode === "full_rebuild"
-          ? "Полная реконструкция дистанции"
-          : "Локальная очистка GPS-сегментов";
-      const reasonLabel =
-        metadata.reason === "catastrophic_gps_failure"
-          ? "обнаружен сильный сбой GPS"
-          : metadata.reason === "profile_mismatch"
-            ? "трек конфликтует с профилем спортсмена"
-            : "найдены аномальные GPS-скачки";
-      const confirmed = window.confirm(
-        `${modeLabel}.` +
-          `\nПричина: ${reasonLabel}` +
-          `\nУверенность: ${metadata.confidence === "high" ? "высокая" : "средняя"}` +
-          `\nЗатронуто сегментов: ${removedSegments.length}` +
-          `\nДистанция: ${formatDistance(before.distance_meters)} → ${formatDistance(after.distance_meters)}` +
-          `\nВремя: ${formatDuration(before.moving_time_seconds)} → ${formatDuration(after.moving_time_seconds)}` +
-          `\nТемп: ${formatPace(before.average_speed)} → ${formatPace(after.average_speed)}` +
-          `\nНабор: ${Math.round(before.elevation_gain ?? 0)} м → ${Math.round(after.elevation_gain ?? 0)} м` +
-          `\n\nПрименить исправление?`
-      );
-
-      if (!confirmed) {
+        setPreviewLoading(true);
+        setPreviewError(null);
+        try {
+          const res = await api<{ ok: true; preview: { before: FixSummaryNumbers; after: FixSummaryNumbers; splitCount: number } }>(
+            `/api/trainer/workouts/${workoutId}/distance-fix/preview`,
+            { method: "POST", body: JSON.stringify({ distanceKm: km }) }
+          );
+          if (!cancelled) {
+            setFixPreview({
+              before: res.preview.before,
+              after: res.preview.after,
+              note: `Отрезков по 1 км после пересчёта: ${res.preview.splitCount}`
+            });
+          }
+        } catch (err) {
+          if (!cancelled) {
+            setFixPreview(null);
+            setPreviewError(err instanceof Error ? err.message : "Не удалось построить предпросмотр");
+          }
+        } finally {
+          if (!cancelled) setPreviewLoading(false);
+        }
         return;
       }
 
-      await api(`/api/trainer/workouts/${data.workout.id}/gps-fix/apply`, {
-        method: "POST"
-      });
-      refresh();
-    } catch (fixError) {
-      showToast("error", 
-        fixError instanceof Error ? fixError.message : "Не удалось исправить GPS-пробежку"
-      );
-    } finally {
-      setIsFixingGps(false);
-    }
-  }
-
-  async function handlePreviewAndApplyDistanceFix() {
-    if (!data?.workout.id || mode !== "trainer" || isFixingGps || isUpdatingDistance || isUpdatingTime || isTrimming) {
-      return;
-    }
-
-    setIsMenuOpen(false);
-    const nextDistance = window.prompt(
-      "Новая дистанция пробежки в километрах",
-      (data.workout.distance_meters / 1000).toFixed(2)
-    );
-    if (nextDistance === null) {
-      return;
-    }
-
-    const parsedDistance = Number(nextDistance.replace(",", "."));
-    if (!Number.isFinite(parsedDistance) || parsedDistance <= 0) {
-      showToast("error", "Введите корректную дистанцию в километрах.");
-      return;
-    }
-
-    setIsUpdatingDistance(true);
-
-    try {
-      const preview = await api<{
-        ok: true;
-        preview: {
-          before: {
-            distance_meters: number;
-            moving_time_seconds: number;
-            average_speed: number | null;
-            elevation_gain: number;
-          };
-          after: {
-            distance_meters: number;
-            moving_time_seconds: number;
-            average_speed: number | null;
-            elevation_gain: number;
-          };
-          splitCount: number;
-        };
-      }>(`/api/trainer/workouts/${data.workout.id}/distance-fix/preview`, {
-        method: "POST",
-        body: JSON.stringify({ distanceKm: parsedDistance })
-      });
-
-      const { before, after, splitCount } = preview.preview;
-      const confirmed = window.confirm(
-        `Дистанция: ${formatDistance(before.distance_meters)} → ${formatDistance(after.distance_meters)}` +
-          `\nВремя: ${formatDuration(before.moving_time_seconds)} → ${formatDuration(after.moving_time_seconds)}` +
-          `\nТемп: ${formatPace(before.average_speed)} → ${formatPace(after.average_speed)}` +
-          `\nОтрезки по 1 км: ${splitCount}` +
-          `\n\nПрименить ручную правку дистанции?`
-      );
-
-      if (!confirmed) {
+      if (activeTool === "time") {
+        const seconds = parseDurationInput(timeInput);
+        if (!seconds || seconds <= 0) {
+          setFixPreview(null);
+          setPreviewError("Формат мм:сс или чч:мм:сс");
+          return;
+        }
+        setPreviewLoading(true);
+        setPreviewError(null);
+        try {
+          const res = await api<{ ok: true; preview: { before: FixSummaryNumbers; after: FixSummaryNumbers; splitCount: number } }>(
+            `/api/trainer/workouts/${workoutId}/time-fix/preview`,
+            { method: "POST", body: JSON.stringify({ movingTimeSeconds: seconds }) }
+          );
+          if (!cancelled) {
+            setFixPreview({
+              before: res.preview.before,
+              after: res.preview.after,
+              note: `Отрезков после пересчёта: ${res.preview.splitCount}`
+            });
+          }
+        } catch (err) {
+          if (!cancelled) {
+            setFixPreview(null);
+            setPreviewError(err instanceof Error ? err.message : "Не удалось построить предпросмотр");
+          }
+        } finally {
+          if (!cancelled) setPreviewLoading(false);
+        }
         return;
       }
 
-      await api(`/api/trainer/workouts/${data.workout.id}/distance-fix/apply`, {
-        method: "POST",
-        body: JSON.stringify({ distanceKm: parsedDistance })
-      });
-      refresh();
-    } catch (distanceError) {
-      showToast("error", 
-        distanceError instanceof Error ? distanceError.message : "Не удалось изменить дистанцию тренировки"
-      );
-    } finally {
-      setIsUpdatingDistance(false);
-    }
-  }
-
-  function parseDurationInput(value: string) {
-    const parts = value.trim().split(":").map((part) => part.trim()).filter(Boolean);
-    if (!parts.length || parts.some((part) => !/^\d+$/.test(part))) {
-      return null;
-    }
-
-    if (parts.length === 1) {
-      const minutes = Number(parts[0]);
-      return Number.isFinite(minutes) && minutes > 0 ? minutes * 60 : null;
-    }
-
-    if (parts.length === 2) {
-      const [minutes, seconds] = parts.map(Number);
-      if (seconds >= 60) {
-        return null;
-      }
-      return minutes * 60 + seconds;
-    }
-
-    if (parts.length === 3) {
-      const [hours, minutes, seconds] = parts.map(Number);
-      if (minutes >= 60 || seconds >= 60) {
-        return null;
-      }
-      return hours * 3600 + minutes * 60 + seconds;
-    }
-
-    return null;
-  }
-
-  async function handlePreviewAndApplyTimeFix() {
-    if (!data?.workout.id || mode !== "trainer" || isFixingGps || isUpdatingDistance || isUpdatingTime || isTrimming) {
-      return;
-    }
-
-    setIsMenuOpen(false);
-    const nextTime = window.prompt(
-      "Новое общее время пробежки в формате мм:сс или чч:мм:сс",
-      formatDuration(data.workout.moving_time_seconds)
-    );
-    if (nextTime === null) {
-      return;
-    }
-
-    const parsedTimeSeconds = parseDurationInput(nextTime);
-    if (!parsedTimeSeconds || parsedTimeSeconds <= 0) {
-      showToast("error", "Введите корректное время в формате мм:сс или чч:мм:сс.");
-      return;
-    }
-
-    setIsUpdatingTime(true);
-
-    try {
-      const preview = await api<{
-        ok: true;
-        preview: {
-          before: {
-            distance_meters: number;
-            moving_time_seconds: number;
-            average_speed: number | null;
-            elevation_gain: number;
-          };
-          after: {
-            distance_meters: number;
-            moving_time_seconds: number;
-            average_speed: number | null;
-            elevation_gain: number;
-          };
-          splitCount: number;
-        };
-      }>(`/api/trainer/workouts/${data.workout.id}/time-fix/preview`, {
-        method: "POST",
-        body: JSON.stringify({ movingTimeSeconds: parsedTimeSeconds })
-      });
-
-      const { before, after, splitCount } = preview.preview;
-      const confirmed = window.confirm(
-        `Время: ${formatDuration(before.moving_time_seconds)} → ${formatDuration(after.moving_time_seconds)}` +
-          `\nТемп: ${formatPace(before.average_speed)} → ${formatPace(after.average_speed)}` +
-          `\nДистанция: ${formatDistance(before.distance_meters)} → ${formatDistance(after.distance_meters)}` +
-          `\nОтрезки по 1 км: ${splitCount}` +
-          `\n\nПрименить ручную правку времени?`
-      );
-
-      if (!confirmed) {
+      if (activeTool === "trim") {
+        const startKm = Number(trimStartInput.replace(",", "."));
+        const endKm = Number(trimEndInput.replace(",", "."));
+        if (!Number.isFinite(startKm) || !Number.isFinite(endKm) || startKm < 0 || endKm <= startKm) {
+          setFixPreview(null);
+          setPreviewError("Укажите границы «от» и «до» в километрах (до > от)");
+          return;
+        }
+        setPreviewLoading(true);
+        setPreviewError(null);
+        try {
+          const res = await api<{ ok: true; preview: { before: FixSummaryNumbers; after: FixSummaryNumbers; splitCount: number } }>(
+            `/api/trainer/workouts/${workoutId}/trim/preview`,
+            { method: "POST", body: JSON.stringify({ startKm, endKm }) }
+          );
+          if (!cancelled) {
+            setFixPreview({
+              before: res.preview.before,
+              after: res.preview.after,
+              note: `Останется кругов: ${res.preview.splitCount}`
+            });
+          }
+        } catch (err) {
+          if (!cancelled) {
+            setFixPreview(null);
+            setPreviewError(err instanceof Error ? err.message : "Проверьте границы обрезки");
+          }
+        } finally {
+          if (!cancelled) setPreviewLoading(false);
+        }
         return;
       }
 
-      await api(`/api/trainer/workouts/${data.workout.id}/time-fix/apply`, {
-        method: "POST",
-        body: JSON.stringify({ movingTimeSeconds: parsedTimeSeconds })
-      });
-      refresh();
-    } catch (timeError) {
-      showToast("error", 
-        timeError instanceof Error ? timeError.message : "Не удалось изменить общее время тренировки"
-      );
-    } finally {
-      setIsUpdatingTime(false);
-    }
-  }
-
-  function parseTrimRangeInput(value: string) {
-    const match = value.trim().match(/^([\d.,]+)\s*[-–—]\s*([\d.,]+)$/);
-    if (!match) {
-      return null;
-    }
-
-    const startKm = Number(match[1].replace(",", "."));
-    const endKm = Number(match[2].replace(",", "."));
-    if (!Number.isFinite(startKm) || !Number.isFinite(endKm) || startKm < 0 || endKm <= startKm) {
-      return null;
-    }
-
-    return { startKm, endKm };
-  }
-
-  async function handlePreviewAndApplyTrim() {
-    if (!data?.workout.id || mode !== "trainer" || isFixingGps || isUpdatingDistance || isUpdatingTime || isTrimming) {
-      return;
-    }
-
-    setIsMenuOpen(false);
-    const rangeInput = window.prompt(
-      "Какой отрезок пробежки оставить, км (от-до).\nВсё до и после будет обрезано.",
-      `0-${(data.workout.distance_meters / 1000).toFixed(2)}`
-    );
-    if (rangeInput === null) {
-      return;
-    }
-
-    const range = parseTrimRangeInput(rangeInput);
-    if (!range) {
-      showToast("error", "Введите отрезок в километрах в формате от-до, например 0-8.5.");
-      return;
-    }
-
-    setIsTrimming(true);
-
-    try {
-      const preview = await api<{
-        ok: true;
-        preview: {
-          before: {
-            distance_meters: number;
-            moving_time_seconds: number;
-            average_speed: number | null;
-            elevation_gain: number;
-          };
-          after: {
-            distance_meters: number;
-            moving_time_seconds: number;
-            average_speed: number | null;
-            elevation_gain: number;
-          };
-          splitCount: number;
-        };
-      }>(`/api/trainer/workouts/${data.workout.id}/trim/preview`, {
-        method: "POST",
-        body: JSON.stringify(range)
-      });
-
-      const { before, after, splitCount } = preview.preview;
-      const confirmed = window.confirm(
-        `Дистанция: ${formatDistance(before.distance_meters)} → ${formatDistance(after.distance_meters)}` +
-          `\nВремя: ${formatDuration(before.moving_time_seconds)} → ${formatDuration(after.moving_time_seconds)}` +
-          `\nТемп: ${formatPace(before.average_speed)} → ${formatPace(after.average_speed)}` +
-          `\nОтрезки по 1 км: ${splitCount}` +
-          `\n\nОбрезать пробежку?`
-      );
-
-      if (!confirmed) {
-        return;
+      if (activeTool === "gps") {
+        setPreviewLoading(true);
+        setPreviewError(null);
+        try {
+          const res = await api<{
+            ok: true;
+            preview: {
+              removedSegments: Array<{ removedDistanceMeters: number; removedTimeSeconds: number }>;
+              metadata: { mode: "segment_cleanup" | "full_rebuild"; confidence: "medium" | "high"; reason: string };
+              before: FixSummaryNumbers;
+              after: FixSummaryNumbers;
+            };
+          }>(`/api/trainer/workouts/${workoutId}/gps-fix/preview`, { method: "POST" });
+          if (!cancelled) {
+            const modeLabel =
+              res.preview.metadata.mode === "full_rebuild"
+                ? "Полная реконструкция дистанции"
+                : "Очистка GPS-скачков";
+            setFixPreview({
+              before: res.preview.before,
+              after: res.preview.after,
+              note: `${modeLabel} · сегментов: ${res.preview.removedSegments.length}`
+            });
+          }
+        } catch (err) {
+          if (!cancelled) {
+            setFixPreview(null);
+            setPreviewError(err instanceof Error ? err.message : "Явных GPS-скачков не найдено");
+          }
+        } finally {
+          if (!cancelled) setPreviewLoading(false);
+        }
       }
+    }, delayMs);
 
-      await api(`/api/trainer/workouts/${data.workout.id}/trim/apply`, {
-        method: "POST",
-        body: JSON.stringify(range)
-      });
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [activeTool, distanceInput, timeInput, trimStartInput, trimEndInput, data?.workout.id, mode]);
+
+  async function applyActiveFix() {
+    const workoutId = data?.workout.id;
+    if (!workoutId || mode !== "trainer" || !activeTool || activeTool === "rename" || isApplyingFix) return;
+
+    setIsApplyingFix(true);
+    try {
+      if (activeTool === "gps") {
+        await api(`/api/trainer/workouts/${workoutId}/gps-fix/apply`, { method: "POST" });
+      } else if (activeTool === "distance") {
+        const km = Number(distanceInput.replace(",", "."));
+        await api(`/api/trainer/workouts/${workoutId}/distance-fix/apply`, {
+          method: "POST",
+          body: JSON.stringify({ distanceKm: km })
+        });
+      } else if (activeTool === "time") {
+        const seconds = parseDurationInput(timeInput);
+        if (!seconds) return;
+        await api(`/api/trainer/workouts/${workoutId}/time-fix/apply`, {
+          method: "POST",
+          body: JSON.stringify({ movingTimeSeconds: seconds })
+        });
+      } else if (activeTool === "trim") {
+        const startKm = Number(trimStartInput.replace(",", "."));
+        const endKm = Number(trimEndInput.replace(",", "."));
+        await api(`/api/trainer/workouts/${workoutId}/trim/apply`, {
+          method: "POST",
+          body: JSON.stringify({ startKm, endKm })
+        });
+      }
+      forgetApiCache("/api/trainer");
+      forgetApiCache("/api/athlete");
+      setActiveTool(null);
+      setFixPreview(null);
       refresh();
-    } catch (trimError) {
-      showToast("error",
-        trimError instanceof Error ? trimError.message : "Не удалось обрезать пробежку"
+      showToast("success", "Исправление применено");
+    } catch (applyError) {
+      showToast(
+        "error",
+        applyError instanceof Error ? applyError.message : "Не удалось применить исправление"
       );
     } finally {
-      setIsTrimming(false);
+      setIsApplyingFix(false);
     }
   }
 
   async function handleResetCorrection() {
-    if (!data?.workout.id || mode !== "trainer" || isFixingGps || isUpdatingDistance || isUpdatingTime || isTrimming) {
+    if (!data?.workout.id || mode !== "trainer" || isApplyingFix) {
       return;
     }
 
@@ -711,20 +605,23 @@ export function WorkoutPage({ mode }: { mode: "trainer" | "athlete" }) {
       return;
     }
 
-    setIsFixingGps(true);
+    setIsApplyingFix(true);
     setIsMenuOpen(false);
 
     try {
       await api(`/api/trainer/workouts/${data.workout.id}/gps-fix`, {
         method: "DELETE"
       });
+      forgetApiCache("/api/trainer");
+      forgetApiCache("/api/athlete");
+      setActiveTool(null);
       refresh();
     } catch (resetError) {
       showToast("error", 
         resetError instanceof Error ? resetError.message : "Не удалось отменить исправление"
       );
     } finally {
-      setIsFixingGps(false);
+      setIsApplyingFix(false);
     }
   }
 
@@ -789,7 +686,7 @@ export function WorkoutPage({ mode }: { mode: "trainer" | "athlete" }) {
           ? "Пробежка обрезана"
           : "GPS исправлено"
     : null;
-  const busyAny = isFixingGps || isUpdatingDistance || isUpdatingTime || isTrimming || isRenaming || isDeleting;
+  const busyAny = isApplyingFix || isRenaming || isDeleting;
 
   return (
     <div className="ds-screen workout-screen" style={{ gap: 20 }}>
@@ -853,17 +750,17 @@ export function WorkoutPage({ mode }: { mode: "trainer" | "athlete" }) {
                   </button>
                   {mode === "trainer" ? (
                     <>
-                      <button type="button" className="workout-menu-item" disabled={busyAny} onClick={handlePreviewAndApplyGpsFix}>
-                        {isFixingGps ? "Обрабатываем..." : "Исправить пробежку"}
+                      <button type="button" className="workout-menu-item" disabled={busyAny} onClick={() => openLapsFixTool("gps")}>
+                        Исправить GPS-скачки
                       </button>
-                      <button type="button" className="workout-menu-item" disabled={busyAny} onClick={handlePreviewAndApplyDistanceFix}>
-                        {isUpdatingDistance ? "Пересчитываем..." : "Изменить дистанцию"}
+                      <button type="button" className="workout-menu-item" disabled={busyAny} onClick={() => openLapsFixTool("distance")}>
+                        Изменить дистанцию
                       </button>
-                      <button type="button" className="workout-menu-item" disabled={busyAny} onClick={handlePreviewAndApplyTimeFix}>
-                        {isUpdatingTime ? "Пересчитываем..." : "Изменить время"}
+                      <button type="button" className="workout-menu-item" disabled={busyAny} onClick={() => openLapsFixTool("time")}>
+                        Изменить время
                       </button>
-                      <button type="button" className="workout-menu-item" disabled={busyAny} onClick={handlePreviewAndApplyTrim}>
-                        {isTrimming ? "Обрезаем..." : "Обрезать пробежку"}
+                      <button type="button" className="workout-menu-item" disabled={busyAny} onClick={() => openLapsFixTool("trim")}>
+                        Обрезать пробежку
                       </button>
                       {data.workout.gps_fix?.is_corrected ? (
                         <button type="button" className="workout-menu-item" disabled={busyAny} onClick={handleResetCorrection}>
@@ -872,7 +769,7 @@ export function WorkoutPage({ mode }: { mode: "trainer" | "athlete" }) {
                       ) : null}
                     </>
                   ) : null}
-                  <button type="button" className="workout-menu-item" disabled={busyAny} onClick={handleRename}>
+                  <button type="button" className="workout-menu-item" disabled={busyAny} onClick={openRenameTool}>
                     {isRenaming ? "Переименовываем..." : "Переименовать пробежку"}
                   </button>
                   <button type="button" className="workout-menu-item workout-menu-item-danger" disabled={busyAny} onClick={handleDelete}>
@@ -884,6 +781,42 @@ export function WorkoutPage({ mode }: { mode: "trainer" | "athlete" }) {
           </div>
         ) : null}
       </div>
+
+      {activeTool === "rename" ? (
+        <section className="ds-block ds-pad workout-fix-panel" style={{ marginBottom: 0 }} aria-label="Переименование пробежки">
+          <div className="workout-fix-head">
+            <b>Название пробежки</b>
+          </div>
+          <div className="workout-fix-fields">
+            <label>
+              Новое название
+              <input
+                type="text"
+                value={renameInput}
+                autoFocus
+                onChange={(event) => setRenameInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") void submitRename();
+                  if (event.key === "Escape") setActiveTool(null);
+                }}
+              />
+            </label>
+          </div>
+          <div className="workout-fix-actions">
+            <button
+              type="button"
+              className="ds-btn ds-btn-1 ds-btn-sm"
+              disabled={isRenaming || !renameInput.trim()}
+              onClick={() => void submitRename()}
+            >
+              {isRenaming ? "Сохраняем…" : "Сохранить"}
+            </button>
+            <button type="button" className="ds-btn ds-btn-3" disabled={isRenaming} onClick={() => setActiveTool(null)}>
+              Отмена
+            </button>
+          </div>
+        </section>
+      ) : null}
 
       {/* главное число — дистанция, под ним время · темп · пульс (client/DESIGN.md: одно крупное число) */}
       <div className="workout-stats">
@@ -914,7 +847,7 @@ export function WorkoutPage({ mode }: { mode: "trainer" | "athlete" }) {
             workoutId={data.workout.id}
             viewer={mode}
             title={mode === "trainer" ? (data.workout.athlete_name ?? "Спортсмен").split(" ")[0]! : (data.coach?.full_name ?? "Тренер")}
-            peerAvatarUrl={mode === "trainer" ? null : (data.coach?.avatar_url ?? null)}
+            peerAvatarUrl={mode === "trainer" ? (data.workout.athlete_avatar_url ?? null) : (data.coach?.avatar_url ?? null)}
             placeholder={mode === "trainer" ? "Сообщение спортсмену…" : "Сообщение тренеру…"}
             emptyText={mode === "trainer" ? undefined : "Тренер посмотрит пробежку и ответит здесь."}
           />
@@ -940,7 +873,132 @@ export function WorkoutPage({ mode }: { mode: "trainer" | "athlete" }) {
         </div>
       ) : null}
 
-      <section className="ds-block ds-pad" aria-label="Отрезки">
+      <section ref={lapsSectionRef} className="ds-block ds-pad" aria-label="Отрезки">
+        {mode === "trainer" && activeTool && activeTool !== "rename" ? (
+          <div className="workout-fix-panel" role="region" aria-label="Правка тренировки">
+            <div className="workout-fix-head">
+              <b>
+                {activeTool === "trim"
+                  ? "Обрезать пробежку"
+                  : activeTool === "distance"
+                    ? "Изменить дистанцию"
+                    : activeTool === "time"
+                      ? "Изменить время"
+                      : "Исправить GPS-скачки"}
+              </b>
+              <span className="ds-sub" style={{ margin: 0, fontSize: 12.5 }}>
+                круги видны ниже
+              </span>
+            </div>
+
+            {activeTool === "trim" ? (
+              <div className="workout-fix-fields">
+                <label>
+                  Оставить от, км
+                  <input
+                    inputMode="decimal"
+                    value={trimStartInput}
+                    placeholder="0"
+                    autoFocus
+                    onChange={(event) => setTrimStartInput(event.target.value)}
+                  />
+                </label>
+                <label>
+                  Оставить до, км
+                  <input
+                    inputMode="decimal"
+                    value={trimEndInput}
+                    placeholder={(data.workout.distance_meters / 1000).toFixed(2)}
+                    onChange={(event) => setTrimEndInput(event.target.value)}
+                  />
+                </label>
+              </div>
+            ) : null}
+
+            {activeTool === "distance" ? (
+              <div className="workout-fix-fields">
+                <label>
+                  Новая дистанция, км
+                  <input
+                    inputMode="decimal"
+                    value={distanceInput}
+                    placeholder="10.00"
+                    autoFocus
+                    onChange={(event) => setDistanceInput(event.target.value)}
+                  />
+                </label>
+              </div>
+            ) : null}
+
+            {activeTool === "time" ? (
+              <div className="workout-fix-fields">
+                <label>
+                  Новое время (мм:сс или чч:мм:сс)
+                  <input
+                    value={timeInput}
+                    placeholder="45:00"
+                    autoFocus
+                    onChange={(event) => setTimeInput(event.target.value)}
+                  />
+                </label>
+              </div>
+            ) : null}
+
+            {previewLoading ? (
+              <p className="ds-sub" style={{ margin: 0 }}>Считаем предпросмотр…</p>
+            ) : previewError ? (
+              <p className="ds-sub" style={{ margin: 0, color: "var(--danger-ink)" }}>{previewError}</p>
+            ) : fixPreview ? (
+              <>
+                <div className="workout-fix-preview">
+                  <div>
+                    <span>Дистанция</span>
+                    <b>
+                      {formatDistance(fixPreview.before.distance_meters)} → {formatDistance(fixPreview.after.distance_meters)}
+                    </b>
+                  </div>
+                  <div>
+                    <span>Время</span>
+                    <b>
+                      {formatDuration(Math.round(fixPreview.before.moving_time_seconds))} → {formatDuration(Math.round(fixPreview.after.moving_time_seconds))}
+                    </b>
+                  </div>
+                  <div>
+                    <span>Темп</span>
+                    <b>
+                      {formatPace(fixPreview.before.average_speed).replace("/км", "")} → {formatPace(fixPreview.after.average_speed).replace("/км", "")}
+                    </b>
+                  </div>
+                </div>
+                {fixPreview.note ? <p className="ds-sub" style={{ margin: "-4px 0 0", fontSize: 12.5 }}>{fixPreview.note}</p> : null}
+              </>
+            ) : null}
+
+            <div className="workout-fix-actions">
+              <button
+                type="button"
+                className="ds-btn ds-btn-1 ds-btn-sm"
+                disabled={isApplyingFix || previewLoading || !fixPreview || Boolean(previewError)}
+                onClick={() => void applyActiveFix()}
+              >
+                {isApplyingFix ? "Применяем…" : "Применить"}
+              </button>
+              <button
+                type="button"
+                className="ds-btn ds-btn-3"
+                disabled={isApplyingFix}
+                onClick={() => {
+                  setActiveTool(null);
+                  setFixPreview(null);
+                  setPreviewError(null);
+                }}
+              >
+                Отмена
+              </button>
+            </div>
+          </div>
+        ) : null}
+
         <div className="workout-laps-head">
           <b style={{ fontSize: 16 }}>Отрезки</b>
           {data.structure && workLaps.length ? (

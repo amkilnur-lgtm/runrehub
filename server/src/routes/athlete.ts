@@ -74,7 +74,7 @@ type AthleteStatsRow = {
 };
 
 async function getAthleteHighlights(userId: number) {
-  const [volume, streakWeeks, latestResult, weekDaysResult, nextStartResult, fitness] = await Promise.all([
+  const [volume, streakWeeks, latestResult, weekDaysResult, nextStartResult, fitness, focusResult] = await Promise.all([
     // 12 недель — график во вкладке «Пробежки»; регулярность на главной берёт последние 6
     getWeeklyVolume([userId], 12),
     getWeekStreak(userId),
@@ -140,12 +140,25 @@ async function getAthleteHighlights(userId: number) {
       `,
       [userId]
     ),
-    getFitnessSummaries([userId])
+    getFitnessSummaries([userId]),
+    pool.query(
+      `
+        select cn.weekly_focus, cn.weekly_focus_updated_at,
+               coach.full_name as coach_name, coach.avatar_url as coach_avatar_url
+          from users u
+          join coach_notes cn on cn.athlete_id = u.id and cn.coach_id = u.coach_id
+          left join users coach on coach.id = u.coach_id
+         where u.id = $1 and nullif(btrim(cn.weekly_focus), '') is not null
+         limit 1
+      `,
+      [userId]
+    )
   ]);
 
   const latest = latestResult.rows[0];
   const nextStart = nextStartResult.rows[0];
   const freshness = fitness.get(userId) ?? null;
+  const focusRow = focusResult.rows[0];
   const raceHint = latest
     ? await detectRaceHint({
         id: Number(latest.id),
@@ -173,6 +186,16 @@ async function getAthleteHighlights(userId: number) {
       : null,
     // спортсмену — только упрощённая плашка свежести, без формы и усталости
     freshness: freshness ? { tsb: freshness.tsb, zone: freshness.zone } : null,
+    weeklyFocus: focusRow
+      ? {
+          body: String(focusRow.weekly_focus),
+          updated_at: focusRow.weekly_focus_updated_at
+            ? new Date(focusRow.weekly_focus_updated_at).toISOString()
+            : null,
+          coach_name: focusRow.coach_name ?? null,
+          coach_avatar_url: focusRow.coach_avatar_url ?? null
+        }
+      : null,
     latestWorkout: latest
       ? {
           id: Number(latest.id),

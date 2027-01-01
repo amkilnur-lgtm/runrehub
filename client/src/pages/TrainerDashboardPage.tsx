@@ -1,20 +1,47 @@
-import { useContext, useEffect } from "react";
+import { useContext, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 
+import { api } from "../api";
 import { ReviewCountContext } from "../components/AppLayout";
 import { GroupHeatmap } from "../components/GroupHeatmap";
 import { formatGoalTime } from "../components/Results";
+import { useToast } from "../components/ToastProvider";
 import { UserAvatar } from "../components/UserAvatar";
-import { useApi } from "../hooks/useApi";
+import { forgetApiCache, useApi } from "../hooks/useApi";
 import { clubDay, formatAgo, formatKm, pluralRu } from "../lib";
 
-// «Группа» тренера (client/DESIGN.md): сначала очереди — кому я сейчас нужен,
-// потом тепловая карта группы по периодам.
+// «Группа» тренера (client/DESIGN.md): сначала блок «Требуют внимания» и очереди —
+// кому тренер нужен прямо сейчас, потом тепловая карта группы по периодам.
+
+type DashboardAthlete = {
+  id: number;
+  full_name: string;
+  avatar_url: string | null;
+  last_workout_at: string | null;
+  sync_connected?: boolean;
+  last_synced_at?: string | null;
+  last_sync_error?: string | null;
+};
+
+type AttentionItem = {
+  key: string;
+  kind: "pain" | "hard" | "overload" | "sync";
+  athlete_id: number;
+  athlete_name: string;
+  athlete_avatar_url: string | null;
+  workout_id: number | null;
+  subtitle: string;
+  badge: string;
+  tone: "danger" | "warn";
+  can_sync: boolean;
+};
 
 type DashboardData = {
-  athletes: Array<{ id: number; full_name: string; avatar_url: string | null; last_workout_at: string | null }>;
+  athletes: DashboardAthlete[];
+  attention?: AttentionItem[];
   feedback: {
     pendingCount: number;
+    olderPendingCount?: number;
     preview: Array<{
       id: number;
       name: string;
@@ -22,6 +49,8 @@ type DashboardData = {
       distance_meters: number;
       athlete_name: string;
       athlete_avatar_url: string | null;
+      has_reply?: boolean;
+      feeling_pain?: "none" | "light" | null;
     }>;
   };
   upcomingStarts: Array<{
@@ -60,13 +89,46 @@ function raceDay(iso: string) {
   return { date, label: `${WEEKDAYS[date.getDay()]}, ${day} ${MONTHS[month! - 1]}` };
 }
 
+function syncHint(athlete: DashboardAthlete) {
+  if (athlete.sync_connected === false) return "часы не подключены";
+  if (athlete.last_sync_error) return "сбой синхронизации часов";
+  if (athlete.last_synced_at) return `часы обн. ${formatAgo(athlete.last_synced_at)}`;
+  return null;
+}
+
 export function TrainerDashboardPage() {
-  const { data, loading, error } = useApi<DashboardData>("/api/trainer/dashboard");
+  const showToast = useToast();
+  const { data, loading, error, refresh } = useApi<DashboardData>("/api/trainer/dashboard");
+  const [syncingAthleteId, setSyncingAthleteId] = useState<number | null>(null);
 
   const setReviewCount = useContext(ReviewCountContext);
   useEffect(() => {
     if (data) setReviewCount(data.feedback.pendingCount);
   }, [data, setReviewCount]);
+
+  async function handleSyncAthlete(athleteId: number, firstName: string) {
+    if (syncingAthleteId !== null) return;
+    setSyncingAthleteId(athleteId);
+    try {
+      const res = await api<{ ok: true; synced?: boolean; imported?: number }>(
+        `/api/trainer/athletes/${athleteId}/sync`,
+        { method: "POST" }
+      );
+      forgetApiCache("/api/trainer");
+      refresh();
+      const imported = res.imported ?? 0;
+      showToast(
+        "success",
+        imported > 0
+          ? `${firstName}: подтянуто ${imported} ${pluralRu(imported, "пробежка", "пробежки", "пробежек")}`
+          : `${firstName}: часы проверены, новых пробежек нет`
+      );
+    } catch (err) {
+      showToast("error", err instanceof Error ? err.message : "Не удалось обновить часы");
+    } finally {
+      setSyncingAthleteId(null);
+    }
+  }
 
   if (loading && !data) {
     return (
@@ -85,12 +147,14 @@ export function TrainerDashboardPage() {
     );
   }
 
+  const attention = data.attention ?? [];
   const pending = data.feedback.preview;
+  const olderPendingCount = data.feedback.olderPendingCount ?? 0;
   const inactive = data.athletes
     .map((athlete) => ({ athlete, days: daysSince(athlete.last_workout_at) }))
     .filter(({ days }) => days !== null && days >= INACTIVE_DAYS)
     .sort((a, b) => (b.days ?? 9999) - (a.days ?? 9999));
-  const noRuns = data.athletes.filter(athlete => !athlete.last_workout_at);
+  const noRuns = data.athletes.filter((athlete) => !athlete.last_workout_at);
   const weekEnd = clubDay();
   weekEnd.setDate(weekEnd.getDate() + 7);
   const startsSoon = data.upcomingStarts.filter((start) => raceDay(start.race_date).date < weekEnd);
@@ -108,6 +172,59 @@ export function TrainerDashboardPage() {
 
       <div className="group-layout">
         <div className="group-queues">
+          {attention.length ? (
+            <div>
+              <div className="ds-grp">
+                <span>
+                  Требуют внимания · <b className="group-count-warn">{attention.length}</b>
+                </span>
+                <span>за 7 дней</span>
+              </div>
+              <div className="ds-list">
+                {attention.map((item) => {
+                  const firstName = item.athlete_name.split(" ")[0] ?? item.athlete_name;
+                  const targetHref = item.workout_id
+                    ? `/trainer/workouts/${item.workout_id}`
+                    : `/trainer/athletes/${item.athlete_id}${item.kind === "pain" || item.kind === "hard" ? "?feelings=1" : ""}`;
+                  const pillClass = item.tone === "danger" ? "ds-pill-danger" : "ds-pill-warn";
+                  if (item.can_sync) {
+                    const busy = syncingAthleteId === item.athlete_id;
+                    return (
+                      <div key={item.key} className="ds-li group-attn-row">
+                        <Link className="group-attn-main" to={targetHref}>
+                          <UserAvatar fullName={item.athlete_name} avatarUrl={item.athlete_avatar_url} className="avatar-sm" />
+                          <div className="ds-m">
+                            <b>{firstName}</b>
+                            <span>{item.subtitle}</span>
+                          </div>
+                        </Link>
+                        <button
+                          type="button"
+                          className="ds-btn ds-btn-2 ds-btn-sm"
+                          disabled={syncingAthleteId !== null}
+                          onClick={() => void handleSyncAthlete(item.athlete_id, firstName)}
+                        >
+                          {busy ? "Синк…" : "Обновить"}
+                        </button>
+                      </div>
+                    );
+                  }
+                  return (
+                    <Link key={item.key} className="ds-li" to={targetHref}>
+                      <UserAvatar fullName={item.athlete_name} avatarUrl={item.athlete_avatar_url} className="avatar-sm" />
+                      <div className="ds-m">
+                        <b>{firstName}</b>
+                        <span>{item.subtitle}</span>
+                      </div>
+                      <span className={`ds-pill ${pillClass}`}>{item.badge}</span>
+                      <Chevron />
+                    </Link>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+
           <div>
             <div className="ds-grp">
               <span>
@@ -123,7 +240,7 @@ export function TrainerDashboardPage() {
               <>
                 <div className="ds-list">
                   {pending.map((workout) => (
-                    <Link key={workout.id} className="ds-li" to={`/trainer/workouts/${workout.id}`}>
+                    <Link key={workout.id} className="ds-li" to={`/trainer/review?workout=${workout.id}`}>
                       <UserAvatar fullName={workout.athlete_name} avatarUrl={workout.athlete_avatar_url} className="avatar-sm" />
                       <div className="ds-m">
                         <b>{workout.athlete_name.split(" ")[0]}</b>
@@ -131,6 +248,11 @@ export function TrainerDashboardPage() {
                           {workout.name} · {formatKm(workout.distance_meters)} км · {formatAgo(workout.start_date)}
                         </span>
                       </div>
+                      {workout.has_reply ? (
+                        <span className="ds-pill ds-pill-accent">ответ</span>
+                      ) : workout.feeling_pain === "light" ? (
+                        <span className="ds-pill ds-pill-warn">боль</span>
+                      ) : null}
                       <Chevron />
                     </Link>
                   ))}
@@ -148,6 +270,11 @@ export function TrainerDashboardPage() {
                 </div>
               </div>
             )}
+            {olderPendingCount > 0 ? (
+              <Link className="group-older-link" to="/trainer/review?older=1">
+                Ещё {olderPendingCount} без отзыва за 4–10 дней ›
+              </Link>
+            ) : null}
           </div>
 
           {inactive.length ? (
@@ -156,18 +283,40 @@ export function TrainerDashboardPage() {
                 <span>Не бегали {INACTIVE_DAYS}+ дней</span>
               </div>
               <div className="ds-list">
-                {inactive.map(({ athlete, days }) => (
-                  <Link key={athlete.id} className="ds-li" to={`/trainer/athletes/${athlete.id}`}>
-                    <UserAvatar fullName={athlete.full_name} avatarUrl={athlete.avatar_url} className="avatar-sm" />
-                    <div className="ds-m">
-                      <b>{athlete.full_name.split(" ")[0]}</b>
-                      <span>
-                        {days !== null && `последняя — ${days} ${pluralRu(days, "день", "дня", "дней")} назад`}
-                      </span>
+                {inactive.map(({ athlete, days }) => {
+                  const firstName = athlete.full_name.split(" ")[0] ?? athlete.full_name;
+                  const hint = syncHint(athlete);
+                  const busy = syncingAthleteId === athlete.id;
+                  return (
+                    <div key={athlete.id} className="ds-li group-attn-row">
+                      <Link className="group-attn-main" to={`/trainer/athletes/${athlete.id}`}>
+                        <UserAvatar fullName={athlete.full_name} avatarUrl={athlete.avatar_url} className="avatar-sm" />
+                        <div className="ds-m">
+                          <b>{firstName}</b>
+                          <span>
+                            {days !== null ? `последняя — ${days} ${pluralRu(days, "день", "дня", "дней")} назад` : ""}
+                            {hint ? ` · ${hint}` : ""}
+                          </span>
+                        </div>
+                      </Link>
+                      {athlete.sync_connected ? (
+                        <button
+                          type="button"
+                          className="ds-btn ds-btn-3 ds-btn-sm"
+                          disabled={syncingAthleteId !== null}
+                          title="Проверить новые пробежки с часов"
+                          onClick={() => void handleSyncAthlete(athlete.id, firstName)}
+                        >
+                          {busy ? "Синк…" : "С часов"}
+                        </button>
+                      ) : (
+                        <Link to={`/trainer/athletes/${athlete.id}`} aria-label={`Открыть ${athlete.full_name}`}>
+                          <Chevron />
+                        </Link>
+                      )}
                     </div>
-                    <Chevron />
-                  </Link>
-                ))}
+                  );
+                })}
               </div>
             </div>
           ) : null}
@@ -176,13 +325,19 @@ export function TrainerDashboardPage() {
             <div>
               <div className="ds-grp"><span>Пока нет пробежек</span></div>
               <div className="ds-list">
-                {noRuns.map(athlete => (
-                  <Link key={athlete.id} className="ds-li" to={`/trainer/athletes/${athlete.id}`}>
-                    <UserAvatar fullName={athlete.full_name} avatarUrl={athlete.avatar_url} className="avatar-sm" />
-                    <div className="ds-m"><b>{athlete.full_name}</b></div>
-                    <Chevron />
-                  </Link>
-                ))}
+                {noRuns.map((athlete) => {
+                  const hint = syncHint(athlete);
+                  return (
+                    <Link key={athlete.id} className="ds-li" to={`/trainer/athletes/${athlete.id}`}>
+                      <UserAvatar fullName={athlete.full_name} avatarUrl={athlete.avatar_url} className="avatar-sm" />
+                      <div className="ds-m">
+                        <b>{athlete.full_name}</b>
+                        {hint ? <span>{hint}</span> : null}
+                      </div>
+                      <Chevron />
+                    </Link>
+                  );
+                })}
               </div>
             </div>
           ) : null}

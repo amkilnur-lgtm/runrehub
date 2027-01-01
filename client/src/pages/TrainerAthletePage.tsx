@@ -29,11 +29,13 @@ import {
 } from "../lib";
 import { isTelegramMiniApp } from "../telegram";
 
-// Карточка спортсмена у тренера (client/DESIGN.md): единственное место аналитики —
-// циклы (неделя · 4 недели · сезон), состояние (форма, усталость, свежесть),
-// заметки тренера, последние пробежки, старты и рекорды.
+// Карточка спортсмена у тренера (client/DESIGN.md):
+// шапка с быстрым переключателем учеников и статусом часов → задание на неделю и заметка тренера →
+// 3 вкладки («Обзор» · «Пробежки» · «Старты и здоровье»).
 
 type CycleLevel = "week" | "blocks" | "season";
+type AthleteTab = "overview" | "runs" | "starts";
+
 type Totals = {
   distance_meters: number;
   elevation_gain: number;
@@ -69,22 +71,48 @@ type State = {
     ramp7: number;
     zone: "fresh" | "neutral" | "productive" | "overload";
   } | null;
-  feelings: { hard: number; pain: number; marked: number; runs: Array<{ id: number; name: string; date: string; effort: string | null; pain: string | null }> };
+  feelings: {
+    hard: number;
+    pain: number;
+    marked: number;
+    runs: Array<{ id: number; name: string; date: string; effort: string | null; pain: string | null }>;
+  };
   note: string;
+  weekly_focus?: string;
+  weekly_focus_updated_at?: string | null;
+  roster?: Array<{ id: number; full_name: string; avatar_url: string | null }>;
   next_start_days: number | null;
   fitness_series: { date: string; ctl: number; atl: number; tsb: number }[];
   birthday: { day: number; month: number; hidden: boolean } | null;
 };
+type WorkoutRow = {
+  id: number;
+  name: string;
+  start_date: string;
+  distance_meters: number;
+  average_speed: number | null;
+  average_heartrate?: number | null;
+  has_feedback?: boolean;
+  has_unread_reply?: boolean;
+  feeling_effort?: "easy" | "normal" | "hard" | null;
+  feeling_pain?: "none" | "light" | null;
+  is_race?: boolean;
+};
+type WorkoutCursor = { beforeDate: string; beforeId: number } | null;
 type Profile = {
-  athlete: { id: number; full_name: string; avatar_url: string | null };
-  workouts: {
+  athlete: {
     id: number;
-    name: string;
-    start_date: string;
-    distance_meters: number;
-    average_speed: number | null;
-    has_feedback?: boolean;
-  }[];
+    full_name: string;
+    avatar_url: string | null;
+    provider?: "intervals" | null;
+    last_synced_at?: string | null;
+    last_sync_error?: string | null;
+  };
+  stats?: {
+    allTime?: { workout_count: number };
+  };
+  workouts: WorkoutRow[];
+  nextCursor?: WorkoutCursor;
 };
 
 const MONTHS_GEN = [
@@ -135,7 +163,6 @@ function paceText(seconds: number) {
   return `${Math.floor(rounded / 60)}:${String(rounded % 60).padStart(2, "0")}`;
 }
 
-// «5:35–4:50» для каждой зоны по границам
 function paceRanges(bounds: number[]) {
   return [
     `медленнее ${paceText(bounds[0]!)}`,
@@ -146,7 +173,22 @@ function paceRanges(bounds: number[]) {
   ];
 }
 
-// Пульс по тесту: тренер задаёт макс. и/или пороговый пульс — главнее intervals.icu и оценки
+function workoutStatusBadge(workout: WorkoutRow) {
+  if (workout.has_unread_reply) {
+    return { cls: "ds-pill-accent", text: "💬 Ответ" };
+  }
+  if (workout.feeling_pain === "light") {
+    return { cls: "ds-pill-danger", text: "⚠ Боль" };
+  }
+  if (workout.feeling_effort === "hard" && !workout.has_feedback) {
+    return { cls: "ds-pill-warn", text: "Тяжело" };
+  }
+  if (workout.has_feedback) {
+    return { cls: "ds-pill-good", text: "✓ Разобрано" };
+  }
+  return { cls: "ds-pill-soft", text: "Без отзыва" };
+}
+
 function HrZonesLine({ athleteId, zones, onSaved }: { athleteId: number; zones: AthleteHrZones; onSaved: () => void }) {
   const showToast = useToast();
   const [editing, setEditing] = useState(false);
@@ -172,7 +214,11 @@ function HrZonesLine({ athleteId, zones, onSaved }: { athleteId: number; zones: 
   if (editing) {
     const max = maxHr ? Number(maxHr) : null;
     const thr = lthr ? Number(lthr) : null;
-    const valid = (max !== null || thr !== null) && (max === null || (max >= 140 && max <= 230)) && (thr === null || (thr >= 120 && thr <= 215)) && !(max && thr && thr >= max);
+    const valid =
+      (max !== null || thr !== null) &&
+      (max === null || (max >= 140 && max <= 230)) &&
+      (thr === null || (thr >= 120 && thr <= 215)) &&
+      !(max && thr && thr >= max);
     return (
       <div className="cy-thr-edit">
         <div className="hrz-edit">
@@ -324,6 +370,7 @@ function ThresholdLine({
     </p>
   );
 }
+
 const FRESH = {
   fresh: {
     text: "свежий — можно нагружаться и стартовать",
@@ -373,7 +420,7 @@ function compareSentence(level: CycleLevel, current: number, previous: number) {
   const percent = Math.round(((current - previous) / previous) * 100);
   if (Math.abs(percent) < 3)
     return `Столько же, сколько ${what} (${formatKm(previous)} км)`;
-  return `${percent > 0 ? "На" : "На"} ${Math.abs(percent)}% ${percent > 0 ? "больше" : "меньше"}, чем ${what} (${formatKm(previous)} км)`;
+  return `На ${Math.abs(percent)}% ${percent > 0 ? "больше" : "меньше"}, чем ${what} (${formatKm(previous)} км)`;
 }
 
 function CyclesBlock({
@@ -449,7 +496,6 @@ function CyclesBlock({
                   : "по неделям, 26 недель"}
             </span>
           </div>
-          {/* как в макете: подпись над числом, три колонки через разделители */}
           <div className="workout-stats-row cy-stats">
             <div>
               <span>км</span>
@@ -558,7 +604,6 @@ function CyclesBlock({
                     0,
                   );
                   const ranges = paceRanges(cycles.pace_zone_bounds);
-                  // свёрнуто: две самые большие зоны словами; полный список и порог — по нажатию
                   const top = cycles.pace_zone_seconds
                     .map((value, index) => ({ value, index }))
                     .filter((zone) => zone.value > 0)
@@ -659,7 +704,6 @@ function CyclesBlock({
           </div>
           {zoneTotal > 0 ? (
             <div className="cy-zones">
-              {/* как зоны темпа: свёрнуто — полоса и индекс интенсивности; границы зон и пульс по тесту — по нажатию */}
               <button
                 type="button"
                 className="cy-toggle"
@@ -686,18 +730,18 @@ function CyclesBlock({
                 )}
               </div>
               {hrOpen ? (
-              <>
-              <div className="ds-zleg">
-                {cycles.zone_seconds.map((value, index) => (
-                  <span key={index}>
-                    <i style={{ background: `var(--hrz-${index + 1})` }} />
-                    {index + 1} · {zoneRangeLabels((cycles.hr_zones ?? DEFAULT_HR_ZONES).bounds)[index]} ·{" "}
-                    {Math.round((value / zoneTotal) * 100)}%
-                  </span>
-                ))}
-              </div>
-              <HrZonesLine athleteId={athleteId} zones={cycles.hr_zones ?? DEFAULT_HR_ZONES} onSaved={refresh} />
-              </>
+                <>
+                  <div className="ds-zleg">
+                    {cycles.zone_seconds.map((value, index) => (
+                      <span key={index}>
+                        <i style={{ background: `var(--hrz-${index + 1})` }} />
+                        {index + 1} · {zoneRangeLabels((cycles.hr_zones ?? DEFAULT_HR_ZONES).bounds)[index]} ·{" "}
+                        {Math.round((value / zoneTotal) * 100)}%
+                      </span>
+                    ))}
+                  </div>
+                  <HrZonesLine athleteId={athleteId} zones={cycles.hr_zones ?? DEFAULT_HR_ZONES} onSaved={refresh} />
+                </>
               ) : null}
             </div>
           ) : null}
@@ -707,9 +751,6 @@ function CyclesBlock({
   );
 }
 
-// Форма (42 дня) и усталость (7 дней) линиями, под ними свежесть по дням столбиками —
-// как в утверждённом макете: шкала линий по их диапазону, столбики свежести цветом зоны
-// (зелёный — свежий, оранжевый — перегруз, серый — обычная работа).
 function FitnessChart({ series }: { series: State["fitness_series"] }) {
   if (series.length < 14)
     return <p className="ds-sub">Мало данных о нагрузке для графика.</p>;
@@ -803,7 +844,6 @@ function FitnessChart({ series }: { series: State["fitness_series"] }) {
   );
 }
 
-// Вывод под графиком одной фразой: что с формой за 3 недели и какая свежесть
 function fitnessConclusion(
   series: State["fitness_series"],
   zone: keyof typeof FRESH,
@@ -821,32 +861,49 @@ function fitnessConclusion(
   return { trend: `${trend}.`, fresh: `Свежесть: ${FRESH[zone].text}.` };
 }
 
-function NotesBlock({
-  athleteId,
+function CoachBriefField({
+  title,
+  visibility,
+  placeholder,
+  emptyHint,
+  addLabel,
+  endpoint,
   initial,
+  responseKey,
 }: {
-  athleteId: number;
+  title: string;
+  visibility: string;
+  placeholder: string;
+  emptyHint: string;
+  addLabel: string;
+  endpoint: string;
   initial: string;
+  responseKey: "note" | "weekly_focus";
 }) {
   const showToast = useToast();
-  const [note, setNote] = useState(initial);
+  const [text, setText] = useState(initial);
   const [draft, setDraft] = useState(initial);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
+
   useEffect(() => {
-    setNote(initial);
+    setText(initial);
     setDraft(initial);
-  }, [initial]);
+    setEditing(false);
+  }, [initial, endpoint]);
 
   async function save() {
     setSaving(true);
     try {
-      const res = await api<{ note: string }>(
-        `/api/trainer/athletes/${athleteId}/note`,
-        { method: "PUT", body: JSON.stringify({ body: draft }) },
-      );
-      setNote(res.note);
+      const res = await api<Record<string, string>>(endpoint, {
+        method: "PUT",
+        body: JSON.stringify({ body: draft }),
+      });
+      const next = res[responseKey] ?? draft.trim();
+      setText(next);
+      setDraft(next);
       setEditing(false);
+      forgetApiCache("/api/trainer");
     } catch (err) {
       showToast(
         "error",
@@ -857,32 +914,19 @@ function NotesBlock({
     }
   }
 
-  if (!note && !editing) {
-    return (
-      <button
-        type="button"
-        className="ds-block ds-pad cy-addnote"
-        onClick={() => setEditing(true)}
-      >
-        <b>+ Добавить заметку</b>
-        <span>видите только вы</span>
-      </button>
-    );
-  }
-
   return (
-    <section className="ds-block ds-pad" aria-label="Заметки тренера">
-      <div className="cy-title" style={{ marginTop: 0 }}>
-        <b>Заметки</b>
-        <span>видите только вы</span>
+    <section className="ds-block ds-pad coach-brief-card" aria-label={title}>
+      <div className="coach-brief-head">
+        <b>{title}</b>
+        <span>{visibility}</span>
       </div>
       {editing ? (
-        <div className="workout-coach-edit" style={{ marginTop: 8 }}>
+        <div className="workout-coach-edit" style={{ marginTop: 4 }}>
           <textarea
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
-            rows={4}
-            placeholder="Травмы, ограничения, цели сезона"
+            rows={3}
+            placeholder={placeholder}
             autoFocus
           />
           <div className="workout-coach-actions">
@@ -898,7 +942,7 @@ function NotesBlock({
               type="button"
               className="ds-btn ds-btn-3"
               onClick={() => {
-                setDraft(note);
+                setDraft(text);
                 setEditing(false);
               }}
             >
@@ -908,16 +952,21 @@ function NotesBlock({
         </div>
       ) : (
         <>
-          <p className="cy-note">
-            {note || "Пока пусто. Запишите травмы, ограничения, цели сезона."}
-          </p>
-          <button
-            type="button"
-            className="ds-btn ds-btn-3"
-            onClick={() => setEditing(true)}
-          >
-            {note ? "Изменить" : "Добавить заметку"}
-          </button>
+          {text ? (
+            <p className="coach-brief-body">{text}</p>
+          ) : (
+            <p className="coach-brief-empty">{emptyHint}</p>
+          )}
+          <div>
+            <button
+              type="button"
+              className="ds-btn ds-btn-3"
+              style={{ height: 38, padding: 0 }}
+              onClick={() => setEditing(true)}
+            >
+              {text ? "Изменить" : addLabel}
+            </button>
+          </div>
         </>
       )}
     </section>
@@ -925,25 +974,91 @@ function NotesBlock({
 }
 
 export function TrainerAthletePage() {
+  const showToast = useToast();
   const params = useParams();
   const navigate = useNavigate();
   const athleteId = Number(params.id);
-  // из тепловой карты приходят с ?cycle=blocks — открываем циклы на этом уровне
   const [search, setSearch] = useSearchParams();
   const showFeelings = search.get("feelings") === "1";
   const cycleParam = search.get("cycle");
   const initialCycle: CycleLevel =
     cycleParam === "blocks" || cycleParam === "season" ? cycleParam : "week";
-  const { data: profile, error } = useApi<Profile>(
+  const tabParam = search.get("tab");
+  const activeTab: AthleteTab =
+    tabParam === "runs" || tabParam === "starts" ? tabParam : "overview";
+
+  const { data: profile, error, refresh: refreshProfile } = useApi<Profile>(
     `/api/trainer/athletes/${athleteId}`,
   );
   const { data: state, refresh: refreshState } = useApi<State>(
     `/api/trainer/athletes/${athleteId}/state`,
   );
-  const [showAll, setShowAll] = useState(false);
-  // какая строка «Состояния» раскрыта с графиком
+
   const [fitOpen, setFitOpen] = useState<"tsb" | "ctl" | null>(null);
   const [birthdayOpen, setBirthdayOpen] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+
+  // Дополнительные страницы пробежек во вкладке «Пробежки»
+  const [extraWorkouts, setExtraWorkouts] = useState<WorkoutRow[]>([]);
+  const [cursor, setCursor] = useState<WorkoutCursor | undefined>(undefined);
+  const [loadingMore, setLoadingMore] = useState(false);
+
+  useEffect(() => {
+    setExtraWorkouts([]);
+    setCursor(undefined);
+    setFitOpen(null);
+  }, [athleteId]);
+
+  function selectTab(nextTab: AthleteTab) {
+    const next = new URLSearchParams(search);
+    if (nextTab === "overview") next.delete("tab");
+    else next.set("tab", nextTab);
+    setSearch(next, { replace: true, preventScrollReset: true });
+  }
+
+  async function handleSyncWatch() {
+    if (syncing) return;
+    setSyncing(true);
+    try {
+      const res = await api<{ ok: true; imported?: number }>(
+        `/api/trainer/athletes/${athleteId}/sync`,
+        { method: "POST" },
+      );
+      forgetApiCache("/api/trainer");
+      refreshProfile();
+      refreshState();
+      setExtraWorkouts([]);
+      setCursor(undefined);
+      const imported = res.imported ?? 0;
+      showToast(
+        "success",
+        imported > 0
+          ? `Подтянуто ${imported} ${pluralRu(imported, "пробежка", "пробежки", "пробежек")}`
+          : "Часы проверены, новых пробежек нет",
+      );
+    } catch (err) {
+      showToast("error", err instanceof Error ? err.message : "Не удалось обновить часы");
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  async function handleLoadMoreRuns() {
+    const activeCursor = cursor === undefined ? (profile?.nextCursor ?? null) : cursor;
+    if (!activeCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const res = await api<{ workouts: WorkoutRow[]; nextCursor: WorkoutCursor }>(
+        `/api/trainer/athletes/${athleteId}?beforeDate=${encodeURIComponent(activeCursor.beforeDate)}&beforeId=${activeCursor.beforeId}`,
+      );
+      setExtraWorkouts((prev) => [...prev, ...res.workouts]);
+      setCursor(res.nextCursor ?? null);
+    } catch (err) {
+      showToast("error", err instanceof Error ? err.message : "Не удалось загрузить пробежки");
+    } finally {
+      setLoadingMore(false);
+    }
+  }
 
   if (error) {
     return (
@@ -968,12 +1083,24 @@ export function TrainerAthletePage() {
     );
   }
 
+  const roster = state?.roster ?? [];
+  const rosterIndex = roster.findIndex((item) => item.id === athleteId);
+  const prevAthlete = rosterIndex > 0 ? roster[rosterIndex - 1]! : null;
+  const nextAthlete =
+    rosterIndex >= 0 && rosterIndex < roster.length - 1
+      ? roster[rosterIndex + 1]!
+      : null;
+  const tabSuffix = activeTab === "overview" ? "" : `?tab=${activeTab}`;
+
   const latest = profile.workouts[0];
   const fitness = state?.fitness ?? null;
   const feelings = state?.feelings;
-  const runs = showAll ? profile.workouts : profile.workouts.slice(0, 5);
+  const allLoadedWorkouts = [...profile.workouts, ...extraWorkouts];
+  const activeCursor = cursor === undefined ? (profile.nextCursor ?? null) : cursor;
+  const totalWorkoutsCount = profile.stats?.allTime?.workout_count ?? allLoadedWorkouts.length;
   const series = state?.fitness_series ?? [];
   const conclusion = fitness ? fitnessConclusion(series, fitness.zone) : null;
+
   const fitPanel = (
     <div className="fit-panel">
       <div className="fit-legend">
@@ -1004,49 +1131,102 @@ export function TrainerAthletePage() {
   );
 
   return (
-    <div className="ds-screen" style={{ gap: 20 }}>
-      {isTelegramMiniApp ? null : (
-        <Link
-          to="/trainer"
-          className="ds-link"
-          onClick={(event) => {
-            if (
-              ((window.history.state as { idx?: number } | null)?.idx ?? 0) > 0
-            ) {
-              event.preventDefault();
-              navigate(-1);
-            }
-          }}
-        >
-          ‹ Группа
-        </Link>
-      )}
+    <div className="ds-screen" style={{ gap: 18 }}>
+      <div className="athlete-topbar">
+        {isTelegramMiniApp ? (
+          <span />
+        ) : (
+          <Link to="/trainer" className="ds-link">
+            ‹ Группа
+          </Link>
+        )}
+        {roster.length > 1 ? (
+          <div className="athlete-switcher" aria-label="Переключение спортсмена">
+            <Link
+              to={prevAthlete ? `/trainer/athletes/${prevAthlete.id}${tabSuffix}` : "#"}
+              className={`athlete-switcher-step${prevAthlete ? "" : " is-disabled"}`}
+              aria-label={prevAthlete ? `Предыдущий: ${prevAthlete.full_name}` : "Нет предыдущего"}
+              tabIndex={prevAthlete ? 0 : -1}
+            >
+              ‹
+            </Link>
+            <select
+              aria-label="Выбрать спортсмена"
+              value={athleteId}
+              onChange={(event) => navigate(`/trainer/athletes/${event.target.value}${tabSuffix}`)}
+            >
+              {roster.map((member) => (
+                <option key={member.id} value={member.id}>
+                  {member.full_name}
+                </option>
+              ))}
+            </select>
+            <Link
+              to={nextAthlete ? `/trainer/athletes/${nextAthlete.id}${tabSuffix}` : "#"}
+              className={`athlete-switcher-step${nextAthlete ? "" : " is-disabled"}`}
+              aria-label={nextAthlete ? `Следующий: ${nextAthlete.full_name}` : "Нет следующего"}
+              tabIndex={nextAthlete ? 0 : -1}
+            >
+              ›
+            </Link>
+          </div>
+        ) : null}
+      </div>
+
       <div className="athlete-head">
         <UserAvatar
           fullName={profile.athlete.full_name}
           avatarUrl={profile.athlete.avatar_url}
           className="athlete-head-avatar"
         />
-        <div style={{ minWidth: 0 }}>
+        <div style={{ minWidth: 0, flex: 1 }}>
           <h1 className="ds-title">{profile.athlete.full_name}</h1>
           <p className="ds-sub" style={{ marginTop: 2 }}>
             {latest
               ? `последняя пробежка ${formatAgo(latest.start_date)}`
               : "пробежек пока нет"}
           </p>
-          {state ? (
-            <button
-              type="button"
-              className="athlete-bd"
-              onClick={() => setBirthdayOpen(true)}
-            >
-              {state.birthday
-                ? `день рождения ${state.birthday.day} ${MONTHS_GEN[state.birthday.month - 1]}${state.birthday.hidden ? " · скрыт от клуба" : ""}`
-                : "+ день рождения"}
-            </button>
-          ) : null}
+          <div className="athlete-sync-row">
+            {profile.athlete.provider === "intervals" ? (
+              <>
+                {profile.athlete.last_sync_error ? (
+                  <span className="sync-off">сбой синхронизации часов</span>
+                ) : profile.athlete.last_synced_at ? (
+                  <span>часы обн. {formatAgo(profile.athlete.last_synced_at)}</span>
+                ) : (
+                  <span>часы подключены</span>
+                )}
+                <button
+                  type="button"
+                  className="cy-link"
+                  disabled={syncing}
+                  onClick={() => void handleSyncWatch()}
+                >
+                  {syncing ? "обновляем…" : "Обновить с часов"}
+                </button>
+              </>
+            ) : (
+              <span>часы не подключены</span>
+            )}
+            {state ? (
+              <>
+                <span>·</span>
+                <button
+                  type="button"
+                  className="athlete-bd"
+                  style={{ marginTop: 0, padding: 0 }}
+                  onClick={() => setBirthdayOpen(true)}
+                >
+                  {state.birthday
+                    ? `ДР ${state.birthday.day} ${MONTHS_GEN[state.birthday.month - 1]}${state.birthday.hidden ? " (скрыт)" : ""}`
+                    : "+ день рождения"}
+                </button>
+              </>
+            ) : null}
+          </div>
         </div>
       </div>
+
       {birthdayOpen ? (
         <BirthdayDialog
           endpoint={`/api/trainer/athletes/${athleteId}/birthday`}
@@ -1057,158 +1237,279 @@ export function TrainerAthletePage() {
         />
       ) : null}
 
-      <div>
-        <div className="ds-grp">
-          <span>Состояние</span>
-          <span>видите только вы</span>
-        </div>
-        <div className="ds-list fit-state">
-          <button type="button" className="ds-li fit-row" disabled={!feelings?.runs?.length}
-            aria-expanded={showFeelings} onClick={() => {
-              const next = new URLSearchParams(search);
-              if (showFeelings) next.delete("feelings");
-              else next.set("feelings", "1");
-              setSearch(next, { replace: true, preventScrollReset: true });
-            }}>
-            <div className="ds-m">
-              <b>Самочувствие</b>
-              <span>
-                {!feelings || feelings.marked === 0
-                  ? "за 2 недели отметок нет"
-                  : [
-                      feelings.hard ? `«тяжело» — ${feelings.hard}` : null,
-                      feelings.pain ? `боль — ${feelings.pain}` : null,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ") || "за 2 недели без жалоб"}
-              </span>
-            </div>
-            {feelings && (feelings.hard || feelings.pain) ? (
-              <span className="ds-pill ds-pill-warn">внимание</span>
-            ) : null}
-            {feelings?.runs?.length ? <span aria-hidden="true">{showFeelings ? "−" : "+"}</span> : null}
-          </button>
-          {showFeelings && feelings?.runs?.map(run => (
-            <Link key={run.id} className="ds-li feeling-run" to={`/trainer/workouts/${run.id}`}>
-              <div className="ds-m">
-                <b>{run.name}</b>
-                <span>{[new Date(run.date).toLocaleDateString("ru-RU", { day: "numeric", month: "short", timeZone: "Asia/Yekaterinburg" }),
-                  run.effort === "hard" ? "тяжело" : run.effort === "easy" ? "легко" : run.effort ? "нормально" : null,
-                  run.pain === "light" ? "лёгкая боль" : run.pain ? "ничего не болит" : null].filter(Boolean).join(" · ")}</span>
-              </div>
-              <span aria-hidden="true">›</span>
-            </Link>
-          ))}
-          <button
-            type="button"
-            className="ds-li fit-row"
-            aria-expanded={fitOpen === "tsb"}
-            disabled={!fitness}
-            onClick={() =>
-              setFitOpen((value) => (value === "tsb" ? null : "tsb"))
-            }
-          >
-            <div className="ds-m">
-              <b>Свежесть</b>
-              <span
-                style={{
-                  color: fitness ? FRESH[fitness.zone].tone : undefined,
-                }}
-              >
-                {fitness ? FRESH[fitness.zone].text : "нет данных о нагрузке"}
-              </span>
-            </div>
-            <div className="ds-v">{fitness ? signed(fitness.tsb) : "—"}</div>
-            {fitness ? <i className="cy-chev" aria-hidden="true" /> : null}
-          </button>
-          {fitOpen === "tsb" && fitness ? fitPanel : null}
-          <button
-            type="button"
-            className="ds-li fit-row"
-            aria-expanded={fitOpen === "ctl"}
-            disabled={!fitness}
-            onClick={() =>
-              setFitOpen((value) => (value === "ctl" ? null : "ctl"))
-            }
-          >
-            <div className="ds-m">
-              <b>Форма · Усталость</b>
-              <span>
-                {fitness
-                  ? `форма за неделю ${signed(fitness.ramp7, 1)}`
-                  : "нет данных о нагрузке"}
-                {fitness && fitness.ramp7 > 6 ? " — быстро" : ""}
-              </span>
-            </div>
-            <div className="ds-v">
-              {fitness ? `${fitness.ctl} · ${fitness.atl}` : "—"}
-            </div>
-            {fitness ? <i className="cy-chev" aria-hidden="true" /> : null}
-          </button>
-          {fitOpen === "ctl" && fitness ? fitPanel : null}
-        </div>
-      </div>
-
-      <CoachHealthBlock athleteId={athleteId} part="cycle" />
-
-      <CyclesBlock athleteId={athleteId} initialLevel={initialCycle} />
-
-      {profile.workouts.length ? (
-        <div>
-          <div className="ds-grp">
-            <span>Последние пробежки</span>
-            {profile.workouts.length > 5 ? (
-              <button
-                type="button"
-                className="ds-link cy-more"
-                onClick={() => setShowAll((value) => !value)}
-              >
-                {showAll ? "Свернуть" : "Все"}
-              </button>
-            ) : null}
-          </div>
-          <div className="ds-list">
-            {runs.map((workout) => (
-              <Link
-                key={workout.id}
-                className="ds-li"
-                to={`/trainer/workouts/${workout.id}`}
-              >
-                <div className="ds-m">
-                  <b>{workout.name}</b>
-                  <span>
-                    {formatAgo(workout.start_date)} ·{" "}
-                    {formatPace(workout.average_speed).replace("/км", " /км")}
-                  </span>
-                </div>
-                <div className="ds-v">
-                  {formatKm(workout.distance_meters)}
-                  <small>км</small>
-                </div>
-              </Link>
-            ))}
-          </div>
+      {state ? (
+        <div className="athlete-brief-grid">
+          <CoachBriefField
+            title="Задание на неделю"
+            visibility="видит спортсмен"
+            placeholder="Например: 35 км, вторник 5×1000 по 4:15, длительная 14 км спокойно"
+            emptyHint="Ориентир на неделю для спортсмена и вашего разбора."
+            addLabel="+ Добавить задание"
+            endpoint={`/api/trainer/athletes/${athleteId}/weekly-focus`}
+            initial={state.weekly_focus ?? ""}
+            responseKey="weekly_focus"
+          />
+          <CoachBriefField
+            title="Заметка тренера"
+            visibility="видите только вы"
+            placeholder="Травмы, ограничения, особенности пульса, цели сезона"
+            emptyHint="Травмы, ограничения, цели — всегда под рукой в разборе."
+            addLabel="+ Добавить заметку"
+            endpoint={`/api/trainer/athletes/${athleteId}/note`}
+            initial={state.note}
+            responseKey="note"
+          />
         </div>
       ) : null}
 
-      <div>
-        <div className="ds-grp">
-          <span>Старты и рекорды</span>
-          {state?.next_start_days != null ? (
-            <span>
-              {state.next_start_days === 0
-                ? "старт сегодня"
-                : `до старта ${state.next_start_days} ${pluralRu(state.next_start_days, "день", "дня", "дней")}`}
-            </span>
-          ) : null}
-        </div>
-        <ResultsPanel athleteId={athleteId} viewer="trainer" />
+      <div className="ds-seg" role="tablist" aria-label="Разделы карточки спортсмена">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "overview"}
+          onClick={() => selectTab("overview")}
+        >
+          Обзор
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "runs"}
+          onClick={() => selectTab("runs")}
+        >
+          Пробежки{totalWorkoutsCount > 0 ? ` · ${totalWorkoutsCount}` : ""}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "starts"}
+          onClick={() => selectTab("starts")}
+        >
+          Старты и здоровье
+        </button>
       </div>
 
-      {state ? <NotesBlock athleteId={athleteId} initial={state.note} /> : null}
+      {activeTab === "overview" ? (
+        <>
+          <div>
+            <div className="ds-grp">
+              <span>Состояние</span>
+              <span>видите только вы</span>
+            </div>
+            <div className="ds-list fit-state">
+              <button
+                type="button"
+                className="ds-li fit-row"
+                disabled={!feelings?.runs?.length}
+                aria-expanded={showFeelings}
+                onClick={() => {
+                  const next = new URLSearchParams(search);
+                  if (showFeelings) next.delete("feelings");
+                  else next.set("feelings", "1");
+                  setSearch(next, { replace: true, preventScrollReset: true });
+                }}
+              >
+                <div className="ds-m">
+                  <b>Самочувствие</b>
+                  <span>
+                    {!feelings || feelings.marked === 0
+                      ? "за 2 недели отметок нет"
+                      : [
+                          feelings.hard ? `«тяжело» — ${feelings.hard}` : null,
+                          feelings.pain ? `боль — ${feelings.pain}` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ") || "за 2 недели без жалоб"}
+                  </span>
+                </div>
+                {feelings && (feelings.hard || feelings.pain) ? (
+                  <span className="ds-pill ds-pill-warn">внимание</span>
+                ) : null}
+                {feelings?.runs?.length ? <span aria-hidden="true">{showFeelings ? "−" : "+"}</span> : null}
+              </button>
+              {showFeelings &&
+                feelings?.runs?.map((run) => (
+                  <Link key={run.id} className="ds-li feeling-run" to={`/trainer/workouts/${run.id}`}>
+                    <div className="ds-m">
+                      <b>{run.name}</b>
+                      <span>
+                        {[
+                          new Date(run.date).toLocaleDateString("ru-RU", {
+                            day: "numeric",
+                            month: "short",
+                            timeZone: "Asia/Yekaterinburg",
+                          }),
+                          run.effort === "hard" ? "тяжело" : run.effort === "easy" ? "легко" : run.effort ? "нормально" : null,
+                          run.pain === "light" ? "лёгкая боль" : run.pain ? "ничего не болит" : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </span>
+                    </div>
+                    <span aria-hidden="true">›</span>
+                  </Link>
+                ))}
+              <button
+                type="button"
+                className="ds-li fit-row"
+                aria-expanded={fitOpen === "tsb"}
+                disabled={!fitness}
+                onClick={() => setFitOpen((value) => (value === "tsb" ? null : "tsb"))}
+              >
+                <div className="ds-m">
+                  <b>Свежесть</b>
+                  <span style={{ color: fitness ? FRESH[fitness.zone].tone : undefined }}>
+                    {fitness ? FRESH[fitness.zone].text : "нет данных о нагрузке"}
+                  </span>
+                </div>
+                <div className="ds-v">{fitness ? signed(fitness.tsb) : "—"}</div>
+                {fitness ? <i className="cy-chev" aria-hidden="true" /> : null}
+              </button>
+              {fitOpen === "tsb" && fitness ? fitPanel : null}
+              <button
+                type="button"
+                className="ds-li fit-row"
+                aria-expanded={fitOpen === "ctl"}
+                disabled={!fitness}
+                onClick={() => setFitOpen((value) => (value === "ctl" ? null : "ctl"))}
+              >
+                <div className="ds-m">
+                  <b>Форма · Усталость</b>
+                  <span>
+                    {fitness
+                      ? `форма за неделю ${signed(fitness.ramp7, 1)}`
+                      : "нет данных о нагрузке"}
+                    {fitness && fitness.ramp7 > 6 ? " — быстро" : ""}
+                  </span>
+                </div>
+                <div className="ds-v">
+                  {fitness ? `${fitness.ctl} · ${fitness.atl}` : "—"}
+                </div>
+                {fitness ? <i className="cy-chev" aria-hidden="true" /> : null}
+              </button>
+              {fitOpen === "ctl" && fitness ? fitPanel : null}
+            </div>
+          </div>
 
-      {/* анализы и добавки — справочно, в самом низу */}
-      <CoachHealthBlock athleteId={athleteId} part="labs" />
+          <CyclesBlock athleteId={athleteId} initialLevel={initialCycle} />
+
+          {profile.workouts.length ? (
+            <div>
+              <div className="ds-grp">
+                <span>Последние пробежки</span>
+                <button
+                  type="button"
+                  className="ds-link cy-more"
+                  onClick={() => selectTab("runs")}
+                >
+                  Все ({totalWorkoutsCount}) ›
+                </button>
+              </div>
+              <div className="ds-list">
+                {profile.workouts.slice(0, 3).map((workout) => {
+                  const badge = workoutStatusBadge(workout);
+                  return (
+                    <Link
+                      key={workout.id}
+                      className="ds-li"
+                      to={`/trainer/workouts/${workout.id}`}
+                    >
+                      <div className="ds-m">
+                        <b>{workout.name}</b>
+                        <span>
+                          {formatAgo(workout.start_date)} ·{" "}
+                          {formatPace(workout.average_speed).replace("/км", " /км")}
+                        </span>
+                      </div>
+                      <span className={`ds-pill ${badge.cls}`}>{badge.text}</span>
+                      <div className="ds-v">
+                        {formatKm(workout.distance_meters)}
+                        <small>км</small>
+                      </div>
+                    </Link>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+        </>
+      ) : null}
+
+      {activeTab === "runs" ? (
+        <div>
+          {allLoadedWorkouts.length ? (
+            <>
+              <div className="ds-list">
+                {allLoadedWorkouts.map((workout) => {
+                  const badge = workoutStatusBadge(workout);
+                  return (
+                    <Link
+                      key={workout.id}
+                      className="ds-li"
+                      to={`/trainer/workouts/${workout.id}`}
+                    >
+                      <div className="ds-m">
+                        <b>{workout.name}</b>
+                        <span>
+                          {formatAgo(workout.start_date)} ·{" "}
+                          {formatPace(workout.average_speed).replace("/км", " /км")}
+                          {workout.average_heartrate
+                            ? ` · ЧСС ${Math.round(workout.average_heartrate)}`
+                            : ""}
+                        </span>
+                      </div>
+                      <span className={`ds-pill ${badge.cls}`}>{badge.text}</span>
+                      <div className="ds-v">
+                        {formatKm(workout.distance_meters)}
+                        <small>км</small>
+                      </div>
+                    </Link>
+                  );
+                })}
+              </div>
+              {activeCursor ? (
+                <div className="runs-more">
+                  <button
+                    type="button"
+                    className="ds-link"
+                    disabled={loadingMore}
+                    onClick={() => void handleLoadMoreRuns()}
+                  >
+                    {loadingMore ? "Загружаем…" : "Показать более ранние пробежки"}
+                  </button>
+                </div>
+              ) : null}
+            </>
+          ) : (
+            <section className="ds-block ds-pad">
+              <p className="ds-sub" style={{ margin: 0 }}>
+                У спортсмена пока нет загруженных пробежек.
+              </p>
+            </section>
+          )}
+        </div>
+      ) : null}
+
+      {activeTab === "starts" ? (
+        <>
+          <div>
+            <div className="ds-grp">
+              <span>Старты и рекорды</span>
+              {state?.next_start_days != null ? (
+                <span>
+                  {state.next_start_days === 0
+                    ? "старт сегодня"
+                    : `до старта ${state.next_start_days} ${pluralRu(state.next_start_days, "день", "дня", "дней")}`}
+                </span>
+              ) : null}
+            </div>
+            <ResultsPanel athleteId={athleteId} viewer="trainer" />
+          </div>
+
+          <CoachHealthBlock athleteId={athleteId} part="cycle" />
+          <CoachHealthBlock athleteId={athleteId} part="labs" />
+        </>
+      ) : null}
     </div>
   );
 }

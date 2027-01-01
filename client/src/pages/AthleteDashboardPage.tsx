@@ -24,6 +24,13 @@ type LatestWorkout = {
   coach_avatar_url: string | null;
 };
 
+type WeeklyFocus = {
+  body: string;
+  updated_at: string | null;
+  coach_name: string | null;
+  coach_avatar_url: string | null;
+};
+
 type Highlights = {
   weekStarts: string[];
   weeklyDistances: number[];
@@ -32,6 +39,7 @@ type Highlights = {
   lastWeekToDateMeters: number;
   nextStart: { id: number; name: string; race_date: string; distance_meters: number; days_left: number } | null;
   freshness: { tsb: number; zone: FreshnessZone } | null;
+  weeklyFocus?: WeeklyFocus | null;
   latestWorkout: LatestWorkout | null;
 };
 
@@ -78,6 +86,18 @@ function todayIndex() {
 function signedKm(meters: number) {
   const value = formatKm(Math.abs(meters));
   return `${meters >= 0 ? "+" : "−"}${value}`;
+}
+
+function WeeklyFocusBlock({ focus }: { focus: WeeklyFocus }) {
+  return (
+    <section className="ds-block ds-pad home-focus" aria-label="Задание от тренера">
+      <div className="home-focus-head">
+        <b>Задание на неделю</b>
+        <span>{focus.updated_at ? `обновлено ${formatAgo(focus.updated_at)}` : focus.coach_name ?? "от тренера"}</span>
+      </div>
+      <p className="home-focus-body">{focus.body}</p>
+    </section>
+  );
 }
 
 function LatestRunBlock({ workout }: { workout: LatestWorkout }) {
@@ -310,6 +330,8 @@ export function AthleteDashboardPage() {
 
       {!latest && <FirstRun status={data.athlete} refresh={refresh} />}
       {latestIsFresh ? latestBlock : null}
+
+      {highlights?.weeklyFocus?.body ? <WeeklyFocusBlock focus={highlights.weeklyFocus} /> : null}
 
       {latest && highlights ? <WeekBlock highlights={highlights} weekMeters={data.stats.week.distance_meters} /> : null}
 

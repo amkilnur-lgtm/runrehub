@@ -444,6 +444,71 @@ async function review(id) {
   console.log("PASS review 3 club days, public/private reply, skip and reopen");
 }
 
+async function coachUx() {
+  // Задание на неделю, заметка, ростер, триаж внимания, очередь 4–10 дней и синк часов тренером
+  await api(12, "/api/trainer/athletes/21/weekly-focus", "PUT", { body: "Чужой" }, 404);
+  await api(12, "/api/trainer/athletes/21/sync", "POST", undefined, 404);
+
+  const savedFocus = await api(11, "/api/trainer/athletes/21/weekly-focus", "PUT", {
+    body: "  35 км спокойно, вторник 5×1000 по 4:15  "
+  });
+  assert.equal(savedFocus.weekly_focus, "35 км спокойно, вторник 5×1000 по 4:15");
+  await api(11, "/api/trainer/athletes/21/note", "PUT", { body: "Беречь левый ахилл" });
+
+  const state = await api(11, "/api/trainer/athletes/21/state");
+  assert.equal(state.weekly_focus, "35 км спокойно, вторник 5×1000 по 4:15");
+  assert.equal(state.note, "Беречь левый ахилл");
+  assert.ok(Array.isArray(state.roster) && state.roster.some((r) => r.id === 21));
+
+  // У спортсмена на главной видно задание, а после очистки — null
+  const athleteDash = await api(21, "/api/athlete/dashboard");
+  assert.equal(athleteDash.highlights.weeklyFocus.body, "35 км спокойно, вторник 5×1000 по 4:15");
+
+  // Свежая пробежка с болью + пробежка 5-дневной давности без разбора
+  const [{ id: painRunId }] = await q(
+    `insert into workouts(user_id,source,source_activity_id,name,sport_type,start_date,distance_meters,moving_time_seconds,elapsed_time_seconds)
+     values (21,'intervals','ux-pain','Темповая','Run',now()-interval '2 hours',8000,2400,2400) returning id`
+  );
+  await q(`insert into workout_feelings(workout_id,user_id,effort,pain) values ($1,21,'hard','light')`, [painRunId]);
+
+  const [{ id: olderRunId }] = await q(
+    `insert into workouts(user_id,source,source_activity_id,name,sport_type,start_date,distance_meters,moving_time_seconds,elapsed_time_seconds)
+     values (21,'intervals','ux-older','Кросс в пятницу','Run',now()-interval '5 days',10000,3100,3100) returning id`
+  );
+
+  const trainerDash = await api(11, "/api/trainer/dashboard");
+  assert.ok(trainerDash.attention.some((a) => a.workout_id === painRunId && a.kind === "pain"));
+  assert.ok(trainerDash.feedback.olderPendingCount >= 1);
+
+  const queueRes = await api(11, "/api/trainer/review-queue");
+  const painItem = queueRes.items.find((item) => item.id === painRunId);
+  assert.ok(painItem);
+  assert.equal(painItem.weekly_focus, "35 км спокойно, вторник 5×1000 по 4:15");
+  assert.equal(painItem.coach_note, "Беречь левый ахилл");
+  assert.equal(painItem.feeling_pain, "light");
+  assert.ok(queueRes.olderItems.some((item) => item.id === olderRunId));
+
+  // Статусы пробежек в карточке спортсмена + ручной синк тренером
+  const profileBefore = await api(11, "/api/trainer/athletes/21");
+  const listedPain = profileBefore.workouts.find((w) => w.id === painRunId);
+  assert.equal(listedPain.has_feedback, false);
+  assert.equal(listedPain.feeling_pain, "light");
+
+  await api(11, "/api/trainer/review-queue/" + painRunId + "/skip", "POST");
+  const profileAfter = await api(11, "/api/trainer/athletes/21");
+  assert.equal(profileAfter.workouts.find((w) => w.id === painRunId).has_feedback, true);
+
+  const syncRes = await api(11, "/api/trainer/athletes/21/sync", "POST");
+  assert.equal(syncRes.ok, true);
+
+  await api(11, "/api/trainer/athletes/21/weekly-focus", "PUT", { body: "   " });
+  const clearedDash = await api(21, "/api/athlete/dashboard");
+  assert.equal(clearedDash.highlights.weeklyFocus, null);
+
+  await q("delete from workouts where id = any($1::int[])", [[painRunId, olderRunId]]);
+  console.log("PASS coach UX triage, weekly focus, athlete statuses, 4-10d queue and trainer watch sync");
+}
+
 try {
   await ensureSchema();
   await ensureSchema();
@@ -459,6 +524,7 @@ try {
   await notifications(id);
   await athleteReportPreview();
   await review(id);
+  await coachUx();
   await zones(id);
   await calendar();
   await routeEdits();
